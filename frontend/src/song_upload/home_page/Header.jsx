@@ -1,5 +1,5 @@
 import React from 'react';
-import { styles } from './styles';
+import { styles } from './Styles';
 import { Pudding, Sparkle } from './Decor';
 
 // The top of the page: the pink banner (title, pictures, buttons) and the tab bar under it.

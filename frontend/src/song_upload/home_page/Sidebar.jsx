@@ -1,5 +1,5 @@
 import React from 'react';
-import { styles } from './styles';
+import { styles } from './Styles';
 
 // The left bar: a short list of playlists with a "Show more" button at the bottom.
 // The big treble clef and floating notes are decoration drawn behind the list.
