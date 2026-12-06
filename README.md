@@ -37,6 +37,13 @@ The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed
   - [Upload Verification, Post-Mortems & Known Limitations](#upload-verification-post-mortems--known-limitations)
 - [Song Retrieval System Design](#song-retrieval-system-design)
 - [Song Fetching & Adaptive HLS Streaming Design](#song-fetching--adaptive-hls-streaming-design)
+- [Playlist Management: Design, Implementation & Post-Mortem](#playlist-management-design-implementation--post-mortem)
+  - [Scope and Product Decisions](#scope-and-product-decisions)
+  - [Relational Data Model](#relational-data-model)
+  - [Edit and Reorder Request Lifecycle](#edit-and-reorder-request-lifecycle)
+  - [Collaborative Updates with SSE](#collaborative-updates-with-sse)
+  - [Implementation Post-Mortem and Debugging Timeline](#implementation-post-mortem-and-debugging-timeline)
+  - [Verification, Limitations, and Interview Summary](#verification-limitations-and-interview-summary)
 - [Roadmap](#roadmap)
 
 ---
@@ -57,6 +64,7 @@ A Spring Boot backend engineered with production scalability and observability p
 - **Distributed Rate Limiting:** Atomic token-bucket algorithm executed via Lua scripting in Redis, enforced at the servlet filter layer.
 - **Asynchronous Audio Transcoding:** Decoupled Python/FFmpeg worker pipeline consuming jobs via Redis `BRPOPLPUSH` with crash recovery and dead-letter routing.
 - **Authenticated Adaptive HLS Streaming:** Byte-streaming Java proxy serving multi-bitrate `.m3u8` playlists and `.ts` chunks from private AWS S3 storage to an EWMA-driven `hls.js` client.
+- **Collaborative Playlist Management:** Private, owner-created playlists with invited editors, version-checked track mutations, sparse ordering ranks, idempotent retries, and SSE change notifications.
 - **End-to-End Observability:** OpenTelemetry JVM instrumentation exporting distributed traces to Jaeger across Kubernetes replicas.
 - **Containerized & Orchestrated:** Single-command local stack via Docker Compose and multi-replica deployment via `kind` and NGINX Ingress.
 
@@ -90,8 +98,19 @@ A Spring Boot backend engineered with production scalability and observability p
 | `POST` | `/api/songs/upload` | Ingest audio file, store in S3, enqueue transcoding job | `201` | `400` invalid payload, `503` queue unavailable |
 | `GET` | `/api/songs` | List catalog metadata ordered newest-first | `200` | `401` unauthorized |
 | `GET` | `/api/songs/{id}/hls/{*path}` | Stream authenticated HLS playlists and chunks from S3 | `200` | `400` invalid path, `404` missing object, `502` S3 error |
+| `GET` | `/api/playlists` | List playlists owned by or shared with the caller | `200` | `401` unauthorized |
+| `POST` | `/api/playlists` | Create a private playlist with `{"title":"..."}` | `201` | `400` invalid title |
+| `GET` | `/api/playlists/{id}` | Read playlist metadata, ordered tracks, and collaborators | `200` | `404` not visible to caller |
+| `DELETE` | `/api/playlists/{id}` | Delete an owned playlist | `200` | `403` not owner, `404` not visible |
+| `POST` | `/api/playlists/{id}/collaborators` | Invite an existing user by username | `200` | `400` invalid invite, `403` not owner, `404` user/playlist missing |
+| `DELETE` | `/api/playlists/{id}/collaborators/{username}` | Remove an invited editor | `200` | `403` not owner, `404` invite/playlist missing |
+| `POST` | `/api/playlists/{id}/tracks` | Add a song using `songId` and `expectedVersion` | `200` | `404` missing song/playlist, `409` duplicate or stale version |
+| `DELETE` | `/api/playlists/{id}/tracks/{songId}` | Remove a track using `expectedVersion` | `200` | `404` missing track/playlist, `409` stale version |
+| `PUT` | `/api/playlists/{id}/tracks/{songId}/position` | Move a track to a zero-based `position` using `expectedVersion` | `200` | `400` invalid position, `404` missing track/playlist, `409` stale version |
+| `GET` | `/api/playlists/{id}/events` | Subscribe to authenticated Server-Sent Events | `200` | `404` not visible to caller |
 
 *All endpoints return `429 Too Many Requests` when client token buckets are exhausted.*
+*Track add/remove/move calls also require an `Idempotency-Key` header. Only owners can delete playlists or manage collaborators; invited users can read and edit tracks.*
 
 ---
 
@@ -107,10 +126,14 @@ JwtAuthFilter (Stateless HMAC-SHA256 verification on protected routes)
    │
    ├──▶ AuthController ────▶ Auth Services ────▶ Repositories ────▶ PostgreSQL
    │
-   └──▶ SongUploadController ────▶ S3StorageService + SongRepository ────▶ AWS S3 + PostgreSQL
-                                        │
-                                        ▼
-                                 Redis Queue (FIFO) ────▶ Python FFmpeg Worker ────▶ S3 (HLS Chunks)
+   ├──▶ SongUploadController ────▶ S3StorageService + SongRepository ────▶ AWS S3 + PostgreSQL
+   │                                    │
+   │                                    ▼
+   │                             Redis Queue (FIFO) ────▶ Python FFmpeg Worker ────▶ S3 (HLS Chunks)
+   │
+   └──▶ PlaylistController ────▶ PlaylistService + Repositories ────▶ PostgreSQL
+                   │
+                   └──▶ PlaylistEventHub ────▶ Redis Pub/Sub ────▶ SSE subscribers on every API instance
 ```
 
 ---
@@ -124,6 +147,14 @@ JwtAuthFilter (Stateless HMAC-SHA256 verification on protected routes)
 | `auth/api/AuthController.java` | REST controller handling signup, login, session refresh, and logout |
 | `songs/api/SongUploadController.java` | Handles multipart ingestion, metadata persistence, and authenticated HLS byte proxying |
 | `songs/Song.java` / `songs/SongRepository.java` | JPA entity and repository tracking track state (`PENDING` → `PROCESSING` → `READY`) |
+| `playlists/PlaylistController.java` | Authenticated REST endpoints for playlist CRUD, collaborator management, track edits, and SSE subscription |
+| `playlists/PlaylistService.java` | Playlist access rules, optimistic concurrency, idempotency, and track ordering operations |
+| `playlists/Playlist.java`, `PlaylistTrack.java`, `PlaylistCollaborator.java` | Normalized JPA entities for playlist metadata, ranked song membership, and editor access |
+| `playlists/PlaylistOrder.java` | Fixed-width sparse-rank generation and rank-gap exhaustion detection |
+| `playlists/PlaylistEventHub.java` | Redis Pub/Sub fan-out, per-client SSE streams, heartbeat, and access revalidation |
+| `resources/db/migration/V4__create_playlists.sql` | Relational playlist, track, collaborator, and idempotent-edit schema |
+| `frontend/src/song_upload/api/playlistApi.js` | Authenticated browser API client with one stale-version retry and SSE stream parsing |
+| `frontend/src/song_upload/home_page/Homepage.jsx` / `Sidebar.jsx` | Playlist list, creation, track management, collaborator controls, and live refresh UI |
 | `User.java` / `UserRepository.java` | JPA entity and repository for user credentials |
 | `RefreshToken*.java` | Persistence, hashing, validation, and revocation lifecycle for refresh tokens |
 | `JwtService.java` / `JwtAuthFilter.java` | Generates and verifies signed `HS256` JWT access tokens |
@@ -153,12 +184,22 @@ Balances horizontal scalability with immediate session revocation:
   ```
 * **State-Backed Refresh Tokens:** Stored as non-reversible hashes in PostgreSQL. When an access token expires, the client transparently exchanges its refresh token at `POST /api/refresh`. Calling `POST /api/logout` immediately invalidates the database record, preventing further token renewals.
 
+### Playlist Ordering, Concurrency, and Collaboration
+* **Why relational storage:** Playlist metadata, song membership, users, and collaborator grants have stable relationships and integrity requirements. PostgreSQL foreign keys and transactions prevent dangling membership rows and keep edits atomic.
+* **Why optimistic concurrency:** Track edits are expected to be short and conflicts relatively uncommon. The `playlists.version` column is mapped with JPA `@Version`; every successful structural edit touches the playlist row, so simultaneous writers cannot silently commit over one another. A stale client receives `409 Conflict` and reloads current state.
+* **Why sparse ranks:** A reorder normally changes only the moved track's rank. The rank is a fixed-width, 38-digit decimal string, so lexical database ordering matches numeric ordering. `PlaylistOrder` chooses the midpoint between neighboring values; only when there is no integer gap does the service rebalance ranks in the same transaction.
+* **Why idempotency keys:** A client may lose the response after the database commits. Track mutations persist a `(user_id, idempotency_key)` record and a hash of the request, allowing the same request to return its original result instead of applying twice. Reusing the key for a different payload is rejected.
+* **Why explicit invitations:** Playlists are private by default. Owners invite existing accounts by username; owners alone can delete playlists or alter collaborator grants, while collaborators can read and edit tracks. Visibility checks are applied to list, detail, and event-stream access.
+* **Why SSE + Redis Pub/Sub:** Clients need server-to-client invalidation, not a second bidirectional command channel. Each application instance publishes a small change event through Redis Pub/Sub, and its local SSE subscribers refetch the playlist from PostgreSQL. The database remains canonical; Pub/Sub events are not the playlist state or an event log.
+
 ---
 
 ## Testing & Continuous Integration
 
 ### Integration & Unit Test Suites
 `SandinifyApplicationTests` executes **12 full-stack `MockMvc` integration tests** covering registration, duplicate conflicts (`409`), payload validation (`400`), credential verification, enumeration resistance, tampered JWT rejection (`401`), token rotation, and post-logout revocation. Each test runs inside a `@Transactional` rollback boundary against an isolated test profile with a mocked rate limiter.
+
+Playlist coverage adds three `MockMvc` workflows for create/reorder/idempotent replay, stale-version and collaborator authorization, and rank-gap rebalance, plus two focused rank-generation tests. The full backend suite currently runs **25 tests**. The frontend suite has **5 `node:test` cases** for adaptive playback; playlist behavior is exercised through backend API tests and a production Vite build.
 
 ### GitHub Actions Pipeline (`.github/workflows/ci.yml`)
 Every `push` and `pull_request` provisions a clean Ubuntu runner, configures Temurin Java 25 with Maven dependency caching, and runs `./mvnw test`.
@@ -447,6 +488,104 @@ Executed as an independent Kubernetes Deployment (`backend/transcoding_worker/ma
 | **`8s – 16s`** | Holds current ceiling (hysteresis band preventing rapid bitrate thrashing) |
 
 * **Verification & Limitations:** Unit-tested via `node:test` (`adaptivePlayback.test.js`, 5 tests covering EWMA math, `0.8x` headroom selection, and network-key isolation). At production scale, routing chunks through a CDN with signed cookies/URLs would eliminate Java proxy hop latency.
+
+---
+
+## Playlist Management: Design, Implementation & Post-Mortem
+
+This feature adds private playlists, owner-managed collaborator invitations, ordered song membership, version-checked edits, idempotent retries, and live change notifications. It reuses the app's authenticated Spring MVC API, JPA repositories, PostgreSQL/Flyway setup, existing song catalog, and React homepage.
+
+### Scope and Product Decisions
+
+**Implemented in this slice**
+
+* Create a playlist and list playlists visible to the caller.
+* Read playlist metadata and ordered track details; delete a playlist as its owner.
+* Add and remove songs, and move a song to a zero-based position.
+* Invite an existing account by username and remove that collaborator.
+* Let invited collaborators edit tracks; reserve playlist deletion and invitation management for the owner.
+* Deliver edit notifications to active clients with Server-Sent Events (SSE).
+
+**Intentionally not implemented**
+
+* Public playlists, a user-search endpoint, invitation acceptance flows, per-collaborator roles, playlist artwork/CDN delivery, playlist pagination, Kafka edit queues, and WebSockets.
+* Track playback transport changes. The playlist UI manages playlist membership and ordering; the existing HLS player remains responsible for playback.
+
+This boundary keeps the implementation focused on the stated CRUD, ordering, and collaboration needs. A playlist has to be populated to reorder it, so add/remove-track operations are included even though the original scope emphasized reorder and delete.
+
+### Relational Data Model
+
+Flyway migration `backend/src/main/resources/db/migration/V4__create_playlists.sql` adds four tables:
+
+| Table | Responsibility | Important integrity rule |
+| :--- | :--- | :--- |
+| `playlists` | Title, owner, timestamps, optimistic version | Owner references an existing `users` row |
+| `playlist_tracks` | Song membership, rank, and adding user | `(playlist_id, song_id)` primary key prevents duplicate songs; `(playlist_id, order_key)` is unique |
+| `playlist_collaborators` | Explicit user-to-playlist edit grants | Composite primary key prevents duplicate invitations |
+| `playlist_edit_requests` | Idempotency record and original result version | `(user_id, idempotency_key)` is unique |
+
+This is normalized rather than embedding song objects in a document. Songs remain canonical in `songs`; playlist tracks reference song IDs, so catalog data is not duplicated. Foreign keys and `ON DELETE CASCADE` on playlist membership/grants keep relational cleanup consistent.
+
+### Edit and Reorder Request Lifecycle
+
+Track writes use an authenticated request with an `expectedVersion` and an `Idempotency-Key`. The order of operations matters:
+
+1. **Resolve caller and authorize.** The existing JWT filter puts the verified username on the request. The service resolves the user from the database, then checks playlist ownership or collaborator membership. An inaccessible playlist is reported as not found so callers cannot discover private playlist IDs.
+2. **Check idempotency before version.** If the same authenticated user already submitted the same key and payload, return its saved result. This ordering is important: a legitimate retry often carries a version that is now stale precisely because the first attempt succeeded.
+3. **Check the expected version.** The service rejects a stale version with `409 Conflict`. The playlist entity is also annotated with JPA `@Version`; if two transactions pass the initial check at nearly the same time, only one can successfully update the playlist row. The losing transaction rolls its track changes back.
+4. **Change the rank.** For a move, the service removes the moving track from the in-memory ordered sequence, inserts it at the requested index, then finds its new neighbors. `PlaylistOrder` calculates a midpoint rank. In the normal case, only the moved track's key is written.
+5. **Rebalance only when necessary.** A finite rank gap can eventually be exhausted by repeated inserts into the same interval. At that point, the service assigns temporary, unique staging keys, flushes them, and assigns evenly spaced ranks. This two-phase update avoids collisions with the table's unique `(playlist_id, order_key)` constraint.
+6. **Commit version and idempotency result.** The service touches and flushes the playlist row, allowing JPA to increment the version, then records the edit result in the same transaction. The controller publishes a change notification after the service transaction returns.
+
+The rank representation is deliberately simple: each key is a zero-padded, 38-digit decimal string. Since every string has equal width and contains decimal digits, lexicographic database ordering equals numeric ordering. It is not a full arbitrary-length LexoRank implementation: it has finite intervals and deliberately falls back to a rare rebalance instead of allowing an unbounded key.
+
+### Collaborative Updates with SSE
+
+SSE is one-way, which matches the interaction: clients send edits with ordinary authenticated REST calls; the server sends a small notification when a playlist changes. The browser then refetches the playlist, keeping PostgreSQL—not an event payload or cache—as the canonical state.
+
+Each API instance subscribes to the Redis Pub/Sub channel. A mutation is published after its database transaction, and Redis fans it out to SSE connections held by all instances. The browser uses authenticated `fetch` plus a stream reader rather than putting the access token in an `EventSource` URL. It parses event data, reloads the current playlist, and reconnects with backoff if the connection ends.
+
+The event hub sends periodic heartbeats, closes streams after a bounded interval so clients reconnect and resynchronize, and rechecks owner/collaborator access before sending events. This is especially important when an owner removes a collaborator while that collaborator has an open stream.
+
+**Delivery trade-off:** Redis Pub/Sub is not durable and has no event replay. The API therefore emits invalidation-style updates, while reconnecting clients read the current database state again. If durable audit history or guaranteed event delivery becomes a requirement, add a transactional outbox and a replay cursor rather than treating Pub/Sub as a queue.
+
+### Implementation Post-Mortem and Debugging Timeline
+
+This section records the actual failures encountered while implementing and validating the feature. Several were environment/test-harness mistakes rather than product defects; separating those categories prevented unnecessary application changes.
+
+| Symptom | Narrowing step | Root cause | Fix and lesson |
+| :--- | :--- | :--- | :--- |
+| Maven said there was no project/POM. | Checked the command's current directory and repository layout. | The wrapper was invoked from the repository root, while `pom.xml` lives under `backend/`. | Reran the wrapper with `backend/` as the working directory. Before diagnosing a build, confirm the runner is executing in the project that owns the manifest. |
+| PowerShell refused `npm`; the next attempt could not find `package.json`. | Read the exact PowerShell error, then checked where the frontend manifest lives. | `npm` resolved to `npm.ps1`, blocked by execution policy; after switching to `npm.cmd`, the command was still run from the repository root. | Used `npm.cmd` from `frontend/`. On Windows, distinguish the shell shim failure from a package-manager/project-directory failure. |
+| Spring could not create the test application context. | Narrowed the large Maven log to `ERROR`, `Caused by`, and the first unresolved placeholder rather than rereading the entire output. | The existing S3 service requires configuration placeholders even when a test never uploads a file; the test process did not provide those values. | Added harmless dummy S3 settings only to `backend/src/test/resources/application-test.properties`. No real credentials were copied into tests or documentation. Test-only configuration should satisfy bean construction without making tests depend on local secrets. |
+| A reorder integration test failed on the expected first track. | Compared the request's `position: 1` with the returned ordered track IDs. | The implementation uses a zero-based target index. Moving the first of two tracks to index `1` correctly makes it the second track; the original assertion expected index `0`. | Corrected the test expectation, not the reorder code. Verify endpoint semantics against the response before changing implementation to satisfy a mistaken assertion. |
+| The rank exhaustion unit test kept running past the exhausted gap. | Inspected the helper's return value and the test loop state. | The helper correctly returned `null`, but the test continued and treated the null upper bound as an unbounded interval. | Stop the test at the first exhausted gap, then assert the exhaustion signal. Tests need to model the operation's state transition, not just loop a guessed number of times. |
+| A patch application failed partway through. | Reopened the affected files and checked which hunks had already landed. | One expected import/context line did not match; earlier hunks in the same patch had applied. | Applied only the missing edits after inspection, rather than blindly replaying the full patch. With partial edit-tool failures, inspect actual file state before retrying to avoid duplicate or conflicting changes. |
+| Maven output exceeded the tool's display limit. | Used targeted `rg` searches for failure summaries and causes in the saved output. | The test process emitted extensive Spring startup/condition logs. | Read only relevant error lines and then Surefire test summaries. Narrowing large diagnostic output is faster and makes the root cause easier to distinguish from framework noise. |
+| The frontend build completed with a bundle-size warning. | Checked the final Vite result and generated chunk size. | The main JavaScript chunk is above Vite's 500 KB warning threshold. | Kept this feature focused and did not add unrelated code-splitting configuration. The build passed; code splitting is a separate performance task to evaluate with bundle analysis. |
+
+**A design issue caught before it became a leak:** an SSE connection can outlive a collaborator grant. The initial event-stream shape therefore could not assume that authorization at connection time was enough. The implementation tracks the subscriber identity, checks current visibility before event delivery and heartbeats, and completes streams that lose access. The database remains the authority for that check.
+
+### Verification, Limitations, and Interview Summary
+
+**Local verification**
+
+* `backend/mvnw.cmd test`: 25 backend tests passed, including three playlist MockMvc workflows (create/reorder/idempotent replay, stale-version and collaborator authorization, and rank rebalance) plus two rank-generation tests.
+* `npm.cmd test` from `frontend/`: all 5 existing adaptive-playback tests passed.
+* `npm.cmd run build` from `frontend/`: production Vite build passed.
+* Vite still reports the main chunk over 500 KB. This is a warning, not a build failure.
+
+**Validation boundary and follow-up work**
+
+* Playlist API tests run with the repository's H2 test profile. The test profile disables Redis event listeners and supplies non-production S3 placeholders so the Spring context can start without external services. These tests do not prove Flyway V4 against a live PostgreSQL server or Redis Pub/Sub delivery across multiple running instances.
+* Before production rollout, run V4 on a PostgreSQL test database, exercise Redis publish/subscribe with at least two API instances, and test reconnect/access removal from a browser.
+* Invitations currently target existing usernames; there is no user-search UI or acceptance workflow. Idempotency records have no cleanup/expiry policy yet. Pub/Sub is best-effort, and the client relies on refetch after reconnection rather than replaying missed events.
+* Playlist lists are not paginated, and playlist detail currently resolves song metadata per track. Very large playlists should get pagination/batched song loading before scaling this path.
+* Local `backend/.env` is ignored by Git and is not part of this feature's source or test configuration. Never include local credentials in commits, fixtures, logs, or interview examples.
+
+**Interview-ready summary**
+
+> “I modeled playlists relationally because tracks and collaborators reference existing users and songs, and I wanted database-enforced integrity. For reorder, I used sparse fixed-width rank keys so a normal move updates one membership row; only an exhausted interval triggers a transactional rebalance. Collaborative writes carry an expected playlist version and idempotency key, combining optimistic locking with safe retries. I used Redis Pub/Sub to fan out invalidation events to authenticated SSE clients, which refetch canonical state from PostgreSQL. During validation I separated environment failures from code defects by following the first root-cause line in the logs and checking endpoint semantics against actual responses.”
 
 ---
 
