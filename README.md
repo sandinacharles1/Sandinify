@@ -4,6 +4,8 @@
 
 The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed tracing, benchmarked with **k6** across multi-pod Kubernetes replicas, and protected by an atomic Redis/Lua token-bucket rate limiter.
 
+Link: https://sandinify.netlify.app/
+
 ---
 
 ## Table of Contents
