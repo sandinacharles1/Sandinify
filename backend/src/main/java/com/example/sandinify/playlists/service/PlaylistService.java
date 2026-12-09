@@ -275,7 +275,7 @@ public class PlaylistService {
 
     private void rebalance(Long playlistId, List<PlaylistTrack> orderedTracks) {
         for (int i = 0; i < orderedTracks.size(); i++) {
-            orderedTracks.get(i).setOrderKey("~" + String.format("%037d", i + 1L));
+            orderedTracks.get(i).setOrderKey(PlaylistOrder.temporaryAt(i, orderedTracks.size()));
         }
         trackRepository.saveAll(orderedTracks);
         trackRepository.flush();

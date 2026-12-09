@@ -611,7 +611,7 @@ Track writes use an authenticated request with an `expectedVersion` and an `Idem
 5. **Rebalance only when necessary.** A finite rank gap can eventually be exhausted by repeated inserts into the same interval. At that point, the service assigns temporary, unique staging keys, flushes them, and assigns evenly spaced ranks. This two-phase update avoids collisions with the table's unique `(playlist_id, order_key)` constraint.
 6. **Commit version and idempotency result.** The service touches and flushes the playlist row, allowing JPA to increment the version, then records the edit result in the same transaction. The controller publishes a change notification after the service transaction returns.
 
-The rank representation is deliberately simple: each key is a zero-padded, 38-digit decimal string. Since every string has equal width and contains decimal digits, lexicographic database ordering equals numeric ordering. It is not a full arbitrary-length LexoRank implementation: it has finite intervals and deliberately falls back to a rare rebalance instead of allowing an unbounded key.
+The rank representation uses fixed-width, 38-character lowercase alphabetic keys (`a` through `z`). Keys are ordered lexicographically, and the service encodes base-26 values so it can find a midpoint between neighboring keys without rewriting the playlist. Flyway migration `V5__convert_playlist_ranks_to_letters.sql` converts existing decimal keys while preserving their order. The key space is finite, so an exhausted interval triggers a rare rebalance rather than allowing keys to grow without bound.
 
 ### Collaborative Updates with SSE
 
