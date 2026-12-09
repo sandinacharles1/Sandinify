@@ -2,7 +2,7 @@
 
 **Sandinify** is a distributed audio streaming and media processing backend built with **Java (Spring Boot)**, **Python**, **PostgreSQL**, **Redis**, **AWS S3**, and **Kubernetes**. It ingests raw audio files, transcodes them asynchronously into multi-bitrate HLS (HTTP Live Streaming) chunks via an FFmpeg worker pipeline, and serves authenticated streams with client-side throughput adaptation.
 
-The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed tracing, benchmarked with **k6** across multi-pod Kubernetes replicas, and protected by an atomic Redis/Lua token-bucket rate limiter.
+The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed tracing, benchmarked with **k6** across multi-pod Kubernetes replicas, and protected by an atomic Redis/Lua token-bucket rate limiter. The frontend is deployed on Netlify and the API, PostgreSQL, and Redis run on Railway ([live demo](https://sandinify.netlify.app)).
 
 ---
 
@@ -17,9 +17,13 @@ The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed
 - [Design Decisions](#design-decisions)
   - [Distributed Rate Limiter (Token Bucket)](#distributed-rate-limiter-token-bucket)
   - [Split-State Authentication](#split-state-authentication)
+  - [Playlist Ordering, Concurrency, and Collaboration](#playlist-ordering-concurrency-and-collaboration)
 - [Testing & Continuous Integration](#testing--continuous-integration)
 - [Load Testing & Distributed Tracing](#load-testing--distributed-tracing)
 - [Getting Started](#getting-started)
+- [Live Deployment](#live-deployment)
+  - [How It Was Set Up](#how-it-was-set-up)
+  - [Deployment Post-Mortem](#deployment-post-mortem)
 - [Multi-Instance Kubernetes Deployment & Benchmarks](#multi-instance-kubernetes-deployment--benchmarks)
   - [Request Flow Architecture](#request-flow-architecture)
   - [Infrastructure & Deployment Architecture](#infrastructure--deployment-architecture)
@@ -66,7 +70,7 @@ A Spring Boot backend engineered with production scalability and observability p
 - **Authenticated Adaptive HLS Streaming:** Byte-streaming Java proxy serving multi-bitrate `.m3u8` playlists and `.ts` chunks from private AWS S3 storage to an EWMA-driven `hls.js` client.
 - **Collaborative Playlist Management:** Private, owner-created playlists with invited editors, version-checked track mutations, sparse ordering ranks, idempotent retries, and SSE change notifications.
 - **End-to-End Observability:** OpenTelemetry JVM instrumentation exporting distributed traces to Jaeger across Kubernetes replicas.
-- **Containerized & Orchestrated:** Single-command local stack via Docker Compose and multi-replica deployment via `kind` and NGINX Ingress.
+- **Containerized & Deployed:** Single-command local stack via Docker Compose, multi-replica benchmarking on `kind` + NGINX Ingress, and a live split deployment on Netlify + Railway.
 
 ---
 
@@ -82,7 +86,7 @@ A Spring Boot backend engineered with production scalability and observability p
 | **Auth & Cryptography** | JWT (`HMAC-SHA256`), Argon2id, SHA-256 refresh tokens |
 | **Testing & CI** | JUnit 5, MockMvc, Mockito, Python `unittest`, `node:test`, GitHub Actions |
 | **Load Testing & Observability** | Grafana k6, OpenTelemetry Java Agent, Jaeger v2 |
-| **Infrastructure** | Docker, Docker Compose, Kubernetes (`kind`), F5 NGINX Ingress |
+| **Infrastructure** | Docker, Docker Compose, Kubernetes (`kind`), F5 NGINX Ingress, Netlify, Railway |
 
 ---
 
@@ -271,12 +275,80 @@ cd frontend
 npm ci
 npm run dev
 ```
+*The frontend reads the API base URL from `VITE_API_BASE_URL` (used by the Netlify build in production).*
 
 ### 4. Execute Load Tests
 ```bash
 cd backend
 k6 run loadtest.js
 ```
+
+---
+
+## Live Deployment
+
+**Live demo:** https://sandinify.netlify.app
+
+Sandinify runs in production as a split deployment: a static React/Vite frontend on **Netlify's CDN** and a containerized **Spring Boot** API with managed **PostgreSQL** and **Redis** on **Railway**. The Kubernetes (`kind`) setup below is kept for local multi-replica benchmarking; the same Docker image runs in both environments.
+
+```text
+Browser ──HTTPS──▶ Netlify CDN (React/Vite static build)
+                        │  VITE_API_BASE_URL (baked in at build time)
+                        ▼
+                  Railway public domain (HTTPS ▶ container port 8080)
+                        │
+                        ▼
+                  Spring Boot API (Docker, built from backend/Dockerfile)
+                        ├──▶ PostgreSQL  (Railway private network, no public endpoint)
+                        ├──▶ Redis       (Railway private network, rate limiter + job queue)
+                        └──▶ AWS S3      (private bucket, audio + HLS chunks)
+```
+
+| Concern | Choice |
+| :--- | :--- |
+| Frontend hosting | Netlify (monorepo: base dir `frontend`, build `npm run build`, publish `dist`) |
+| Backend hosting | Railway, Docker build with root directory `backend` |
+| Datastores | Railway PostgreSQL + Redis, reached over the private network via `${{Service.VAR}}` reference variables |
+| Cross-origin access | Exact-origin CORS allowlist driven by `APP_CORS_ALLOWED_ORIGIN` |
+| Observability in prod | OpenTelemetry agent disabled (`OTEL_SDK_DISABLED=true`) since Jaeger runs only in the local `kind` stack |
+
+> **Scope note:** The Python/FFmpeg transcoding worker and Jaeger run in the local `kind` stack, not in the free-tier cloud deployment. The worker is a separate process that consumes jobs from the Redis queue; Redis only stores them. On the live demo, uploads are accepted, stored in S3, and queued in Redis, but songs stay `PENDING` until a worker is running. Deploying the worker as its own Railway service is on the [Roadmap](#roadmap).
+
+### How It Was Set Up
+
+1. **Railway: datastores.** Create a project, add PostgreSQL and Redis. Do not generate public domains for either.
+2. **Railway: API service.** Add the GitHub repo as a service, set **Root Directory** to `backend`, and let Railway build `backend/Dockerfile`.
+3. **Railway: variables on the API service.** Each service is an isolated container, so the database settings must be injected explicitly:
+
+   | Variable | Value |
+   | :--- | :--- |
+   | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}` |
+   | `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | `${{Postgres.PGUSER}}` / `${{Postgres.PGPASSWORD}}` |
+   | `SPRING_DATA_REDIS_URL` | `${{Redis.REDIS_URL}}` |
+   | `JWT_SECRET` | long random string |
+   | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_BUCKET_NAME` | S3 credentials |
+   | `APP_CORS_ALLOWED_ORIGIN` | the Netlify origin, `https://` and no trailing slash |
+   | `OTEL_SDK_DISABLED` | `true` |
+
+4. **Railway: networking.** On the API service only, generate a public domain and point it at the port Tomcat actually binds (`8080`, confirmed from the startup log line `Tomcat initialized with port 8080`).
+5. **Netlify: site.** Base directory `frontend` (no leading slash), build command `npm run build`, publish directory `dist`.
+6. **Netlify: API URL.** Add `VITE_API_BASE_URL=https://<railway-domain>` (scheme included, no trailing slash) and trigger a **fresh deploy**, because Vite inlines `VITE_*` variables at build time.
+7. **Verify.** Open DevTools, then sign up and log in. Requests should go to the Railway domain and return `200`/`201`.
+
+### Deployment Post-Mortem
+
+| Symptom | Root cause | Fix and takeaway |
+| :--- | :--- | :--- |
+| **Netlify "Internal Server Error", then "name invalid" on every retry** | A `/` in *Base directory* pointed Netlify at the build container's OS root. The subdomain was reserved before the failure, so retries hit "ghost" sites. | Deleted the half-created sites, cleared the base directory, and set explicit monorepo paths. A failed create can still leave side effects, so check for partial state before retrying. |
+| **Frontend on a CDN cannot reach a `kind` cluster** | `kind` only listens on the developer machine's loopback (`localhost:8081`). | Moved the containerized backend to Railway and kept `k8s/` manifests for local parity. Wired the two with build-time `VITE_API_BASE_URL`. |
+| **Chrome showed a CORS error, but the real problem was a crashed backend** | The browser reported a missing `Access-Control-Allow-Origin` header on the preflight request. Opening the backend URL directly showed *Application failed to respond*: Railway's edge proxy was returning a 502, which carries no CORS headers, because the JVM was crashing on startup. | Tested the backend URL directly before touching any Spring Security code, then read the startup logs. A CORS error in the browser can hide a server that never started. |
+| **Flyway/HikariCP crash loop: `Connection to localhost:5432 refused`** | Services do not share environment scope on Railway, and the app's custom `DB_HOST` placeholders were not bound to a full JDBC URL, so Spring Boot fell back to `localhost`. | Set Spring Boot's canonical `SPRING_DATASOURCE_URL` using Railway reference variables. Read the first root-cause line in the stack trace instead of the surrounding framework noise. |
+| **Port confusion (8081 vs 8080)** | Mixed up `kind`'s host port mapping (`8081`) with the container's Tomcat port (`8080`). | Took the port from the startup log (`Tomcat initialized with port 8080`) and set the Railway domain to match. Host ports and container ports are different things. |
+| **OpenTelemetry exporter errors flooding the logs** | The Java agent kept exporting to `localhost:4318`, but Jaeger was intentionally not deployed in the free tier. | Set `OTEL_SDK_DISABLED=true` in production, which removes the noise and saves JVM memory. |
+| **Database exposed to the internet** | A public domain was generated on the Postgres service by mistake. | Removed the public endpoint so API-to-Postgres and API-to-Redis traffic stays on Railway's private network. |
+| **CORS failed again on a PR preview** | Netlify deploy previews get their own subdomain, which did not match the exact origin in `APP_CORS_ALLOWED_ORIGIN`. | Test on the production origin, or allow preview subdomains with `allowedOriginPatterns("https://*.netlify.app")` in the CORS config. Exact-origin matching is secure but needs a plan for preview environments. |
+
+**Interview summary:** *"When login failed with a CORS error after deploying to Netlify and Railway, I did not start rewriting security filters. I hit the backend URL directly and saw the platform's 502 page, which showed the JVM was crashing, not rejecting origins. The startup logs showed Flyway falling back to `localhost:5432` because the database URL was not injected, so I wired Railway's private reference variables into Spring Boot's standard datasource properties, aligned the container port, disabled unused telemetry, and removed the database's public endpoint."*
 
 ---
 
@@ -590,6 +662,7 @@ This section records the actual failures encountered while implementing and vali
 ---
 
 ## Roadmap
+- **Deploy the Transcoding Worker to Railway:** Run `backend/transcoding_worker` as its own service so uploads on the live demo transition from `PENDING` to `READY` and become playable.
 - **Audio Frequency Feature Extraction:** Integrate DSP spectral analysis pipeline (`song_upload/audio_analysis/`) into the transcoding worker to generate audio embeddings.
 - **Semantic Book Matching:** Vector similarity search mapping track frequency/mood embeddings to thematic book recommendations.
 - **Trending & Analytics:** Real-time playback tracking and top-tracks aggregation.
