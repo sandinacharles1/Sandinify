@@ -50,6 +50,14 @@ const creamButton = {
   cursor: 'pointer',
 };
 
+const actionButton = {
+  ...creamButton,
+  border: `2px solid ${colors.pinkDeep}`,
+  borderRadius: '12px',
+  color: colors.link,
+  fontWeight: '700',
+};
+
 export const styles = {
   // ---------- WHOLE PAGE: green with white polka dots ----------
   page: {
@@ -316,6 +324,9 @@ export const styles = {
     flex: 1,
     textAlign: 'right',
   },
+  profileRightCentered: {
+    textAlign: 'center',
+  },
   username: {
     margin: '0 0 12px',
     paddingBottom: '4px',
@@ -324,6 +335,12 @@ export const styles = {
     color: colors.titleGreen,
     borderBottom: `2px solid ${colors.titleGreen}`,
   },
+  playlistTitle: {
+    fontSize: '2rem',
+    fontWeight: '700',
+    color: colors.link,
+    borderBottom: `2px dashed ${colors.pinkDeep}`,
+  },
   profileButtons: {
     display: 'flex',
     justifyContent: 'flex-end',
@@ -331,9 +348,7 @@ export const styles = {
     flexWrap: 'wrap',
   },
   profileButton: {
-    ...creamButton,
-    background: 'linear-gradient(#f7f7f7, #dedede)',
-    border: '1px solid #b9b9b9',
+    ...actionButton,
   },
   sectionBand: {
     margin: '0 0 16px',
@@ -356,21 +371,77 @@ export const styles = {
     borderRadius: '8px',
     background: '#ffffff',
   },
-  playlistTrack: {
+  playlistHeader: {
     display: 'flex',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
     flexWrap: 'wrap',
     gap: '10px',
-    padding: '12px',
+    marginBottom: '12px',
+  },
+  playlistManagement: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '8px',
+  },
+  playlistEditHint: {
+    margin: '0 0 12px',
+    color: colors.link,
+    fontSize: '0.95rem',
+    fontStyle: 'italic',
+  },
+  collaboratorChip: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '4px 6px 4px 10px',
+    border: `1px solid ${colors.line}`,
+    borderRadius: '16px',
+    background: colors.pinkCream,
+  },
+  textInput: {
+    minWidth: '180px',
+    boxSizing: 'border-box',
+    padding: '7px 10px',
     border: `1px solid ${colors.line}`,
     borderRadius: '8px',
     background: '#ffffff',
+    color: colors.darkGreen,
+    fontFamily: 'inherit',
+    fontSize: '1rem',
+  },
+  select: {
+    minWidth: '180px',
+    boxSizing: 'border-box',
+    padding: '7px 30px 7px 10px',
+    border: `1px solid ${colors.line}`,
+    borderRadius: '8px',
+    background: colors.pinkCream,
+    color: colors.darkGreen,
+    fontFamily: 'inherit',
+    fontSize: '1rem',
+  },
+  playlistPicker: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    gap: '8px',
+    padding: '8px 10px',
+    borderTop: `1px solid ${colors.line}`,
+    color: colors.darkGreen,
+    fontSize: '0.95rem',
   },
   playlistTrackActions: {
     display: 'flex',
     flexWrap: 'wrap',
     gap: '6px',
+  },
+  smallActionButton: {
+    ...actionButton,
+    padding: '3px 8px',
+    fontSize: '0.84rem',
   },
   songList: {
     display: 'flex',
@@ -388,6 +459,13 @@ export const styles = {
     border: `1px solid ${colors.line}`,
     borderRadius: '8px',
     boxShadow: '0 1px 4px rgba(114,86,114,0.18)',
+  },
+  draggableSongCard: {
+    cursor: 'grab',
+  },
+  draggingSongCard: {
+    opacity: 0.55,
+    cursor: 'grabbing',
   },
   iconColumn: {
     display: 'flex',
@@ -451,6 +529,9 @@ export const styles = {
     overflowWrap: 'anywhere',
   },
   tagLine: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '4px 14px',
     margin: '8px 0',
     fontSize: '0.95rem',
     lineHeight: 1.6,
@@ -475,8 +556,10 @@ export const styles = {
   pianoStrip: {
     gridColumn: '1 / -1',
     position: 'relative',
-    height: '60px',
+    minHeight: '60px',
     margin: '4px -16px 0',
+    padding: '8px 10px',
+    boxSizing: 'border-box',
     borderTop: `1px solid ${colors.line}`,
     background: pianoBackground,
     borderRadius: '0 0 8px 8px',
@@ -491,10 +574,11 @@ export const styles = {
   },
   
   pianoButtons: {
-    position: 'absolute',
-    right: '10px',
-    bottom: '8px',
+    position: 'relative',
     display: 'flex',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    flexWrap: 'wrap',
     gap: '6px',
   },
   playerBar: {
@@ -593,11 +677,16 @@ export const styles = {
   
   musicFont,
   creamButton,
+  actionButton,
 };
 
 // Automatically injects  selection colors the moment this file is imported
 if (typeof document !== 'undefined') {
   const style = document.createElement('style');
-  style.innerText = `::selection { background-color: ${colors.pinkDeep} !important; color: #fff !important; }`;
+  style.innerText = `
+    ::selection { background-color: ${colors.pinkDeep} !important; color: #fff !important; }
+    button:disabled { opacity: 0.55; cursor: not-allowed !important; }
+    input:focus, select:focus { outline: 2px solid ${colors.pinkDeep}; outline-offset: 1px; }
+  `;
   document.head.appendChild(style);
 }

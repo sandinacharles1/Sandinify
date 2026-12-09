@@ -1,4 +1,4 @@
-package com.example.sandinify.playlists;
+package com.example.sandinify.playlists.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Embeddable;

@@ -1,5 +1,7 @@
-package com.example.sandinify.playlists;
+package com.example.sandinify.playlists.repository;
 
+import com.example.sandinify.playlists.model.Playlist;
+import com.example.sandinify.playlists.model.PlaylistCollaborator;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;

@@ -1,4 +1,4 @@
-package com.example.sandinify.playlists;
+package com.example.sandinify.playlists.events;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;

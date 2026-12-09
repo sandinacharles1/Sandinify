@@ -147,11 +147,11 @@ JwtAuthFilter (Stateless HMAC-SHA256 verification on protected routes)
 | `auth/api/AuthController.java` | REST controller handling signup, login, session refresh, and logout |
 | `songs/api/SongUploadController.java` | Handles multipart ingestion, metadata persistence, and authenticated HLS byte proxying |
 | `songs/Song.java` / `songs/SongRepository.java` | JPA entity and repository tracking track state (`PENDING` → `PROCESSING` → `READY`) |
-| `playlists/PlaylistController.java` | Authenticated REST endpoints for playlist CRUD, collaborator management, track edits, and SSE subscription |
-| `playlists/PlaylistService.java` | Playlist access rules, optimistic concurrency, idempotency, and track ordering operations |
-| `playlists/Playlist.java`, `PlaylistTrack.java`, `PlaylistCollaborator.java` | Normalized JPA entities for playlist metadata, ranked song membership, and editor access |
-| `playlists/PlaylistOrder.java` | Fixed-width sparse-rank generation and rank-gap exhaustion detection |
-| `playlists/PlaylistEventHub.java` | Redis Pub/Sub fan-out, per-client SSE streams, heartbeat, and access revalidation |
+| `playlists/api/` | Authenticated playlist REST endpoints and playlist-specific exception mapping |
+| `playlists/service/` | Playlist access rules, optimistic concurrency, idempotency, and sparse rank generation |
+| `playlists/model/` | Normalized JPA entities and composite keys for playlist metadata, tracks, collaborators, and edit requests |
+| `playlists/repository/` | Spring Data JPA queries for visible playlists and ordered track membership |
+| `playlists/events/` | Redis Pub/Sub configuration and per-client SSE delivery, heartbeat, and access revalidation |
 | `resources/db/migration/V4__create_playlists.sql` | Relational playlist, track, collaborator, and idempotent-edit schema |
 | `frontend/src/song_upload/api/playlistApi.js` | Authenticated browser API client with one stale-version retry and SSE stream parsing |
 | `frontend/src/song_upload/home_page/Homepage.jsx` / `Sidebar.jsx` | Playlist list, creation, track management, collaborator controls, and live refresh UI |

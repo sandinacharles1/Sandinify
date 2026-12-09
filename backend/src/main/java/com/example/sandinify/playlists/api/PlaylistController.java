@@ -1,5 +1,8 @@
-package com.example.sandinify.playlists;
 
+package com.example.sandinify.playlists.api;
+
+import com.example.sandinify.playlists.events.PlaylistEventHub;
+import com.example.sandinify.playlists.service.PlaylistService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;

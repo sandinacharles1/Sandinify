@@ -1,7 +1,16 @@
-package com.example.sandinify.playlists;
+package com.example.sandinify.playlists.service;
 
 import com.example.sandinify.auth.User;
 import com.example.sandinify.auth.UserRepository;
+import com.example.sandinify.playlists.events.PlaylistEventHub;
+import com.example.sandinify.playlists.model.Playlist;
+import com.example.sandinify.playlists.model.PlaylistCollaborator;
+import com.example.sandinify.playlists.model.PlaylistEditRequest;
+import com.example.sandinify.playlists.model.PlaylistTrack;
+import com.example.sandinify.playlists.repository.PlaylistCollaboratorRepository;
+import com.example.sandinify.playlists.repository.PlaylistEditRequestRepository;
+import com.example.sandinify.playlists.repository.PlaylistRepository;
+import com.example.sandinify.playlists.repository.PlaylistTrackRepository;
 import com.example.sandinify.songs.Song;
 import com.example.sandinify.songs.SongRepository;
 import org.springframework.http.HttpStatus;

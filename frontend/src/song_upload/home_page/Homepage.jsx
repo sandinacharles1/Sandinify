@@ -32,8 +32,10 @@ export default function HomePage({ username = 'username', onUpload }) {
   const [playlistActionState, setPlaylistActionState] = useState({ type: 'idle', message: '' });
   const [playlistTitle, setPlaylistTitle] = useState('');
   const [isCreatingPlaylist, setIsCreatingPlaylist] = useState(false);
-  const [songToAdd, setSongToAdd] = useState('');
   const [collaboratorUsername, setCollaboratorUsername] = useState('');
+  const [isManagingCollaborators, setIsManagingCollaborators] = useState(false);
+  const [isEditingPlaylist, setIsEditingPlaylist] = useState(false);
+  const [draggedTrackId, setDraggedTrackId] = useState(null);
   const [currentSong, setCurrentSong] = useState(null);
   const [playRequest, setPlayRequest] = useState(0);
 
@@ -60,6 +62,7 @@ export default function HomePage({ username = 'username', onUpload }) {
       await action();
       await Promise.all([refreshPlaylists(), refreshSelectedPlaylist()]);
       setPlaylistActionState({ type: 'success', message: successMessage });
+      return true;
     } catch (error) {
       if (error instanceof Error && error.message.includes('changed; reload')) {
         await Promise.all([refreshPlaylists(), refreshSelectedPlaylist()]);
@@ -68,7 +71,33 @@ export default function HomePage({ username = 'username', onUpload }) {
         type: 'error',
         message: error instanceof Error ? error.message : 'Could not save this playlist change.'
       });
+      return false;
     }
+  }
+
+  async function addSongToPlaylist(song, playlistId) {
+    return performPlaylistAction(async () => {
+      const playlist = await fetchPlaylist(playlistId);
+      await addPlaylistTrack(playlistId, song.id, playlist.version);
+    }, `"${song.title}" added to playlist.`);
+  }
+
+  async function dropTrackOn(targetTrackId) {
+    if (draggedTrackId === null || draggedTrackId === targetTrackId || !selectedPlaylist) return;
+    const targetPosition = selectedPlaylist.tracks.findIndex((track) => track.id === targetTrackId);
+    if (targetPosition < 0) return;
+
+    const trackId = draggedTrackId;
+    setDraggedTrackId(null);
+    await performPlaylistAction(
+      () => movePlaylistTrack(
+        selectedPlaylist.id,
+        trackId,
+        targetPosition,
+        selectedPlaylist.version
+      ),
+      'Track order updated.'
+    );
   }
 
   async function handleCreatePlaylist(event) {
@@ -136,7 +165,6 @@ export default function HomePage({ username = 'username', onUpload }) {
         if (!isMounted) return;
         setPlaylists(result);
         setPlaylistLoadState({ type: 'loaded', message: '' });
-        if (result.length > 0) setSelectedPlaylistId(result[0].id);
       })
       .catch((error) => {
         if (!isMounted) return;
@@ -232,10 +260,20 @@ export default function HomePage({ username = 'username', onUpload }) {
           <Sidebar
             playlists={playlists}
             selectedPlaylistId={selectedPlaylistId}
-            onSelectPlaylist={setSelectedPlaylistId}
+            onSelectPlaylist={(playlistId) => {
+              setSelectedPlaylistId(playlistId);
+              setIsCreatingPlaylist(false);
+              setIsManagingCollaborators(false);
+              setIsEditingPlaylist(false);
+              setDraggedTrackId(null);
+              setPlaylistActionState({ type: 'idle', message: '' });
+            }}
             onCreatePlaylist={() => {
               setIsCreatingPlaylist((isOpen) => !isOpen);
               setSelectedPlaylistId(null);
+              setIsManagingCollaborators(false);
+              setIsEditingPlaylist(false);
+              setDraggedTrackId(null);
               setPlaylistActionState({ type: 'idle', message: '' });
             }}
           />
@@ -245,14 +283,26 @@ export default function HomePage({ username = 'username', onUpload }) {
             <div style={styles.profileRow}>
               <div style={styles.stamp}>♪</div>
 
-              <div style={styles.profileRight}>
-                <h2 style={styles.username}>{username}</h2>
-                <div style={styles.profileButtons}>
-                  <button type="button" style={styles.profileButton} onClick={onUpload}>
-                    Upload Song
-                  </button>
-                  <button style={styles.profileButton}>Edit Profile</button>
-                </div>
+              <div
+                style={selectedPlaylistId
+                  ? { ...styles.profileRight, ...styles.profileRightCentered }
+                  : styles.profileRight}
+              >
+                <h2
+                  style={selectedPlaylistId
+                    ? { ...styles.username, ...styles.playlistTitle }
+                    : styles.username}
+                >
+                  {selectedPlaylist?.title || username}
+                </h2>
+                {!selectedPlaylistId && (
+                  <div style={styles.profileButtons}>
+                    <button type="button" style={styles.profileButton} onClick={onUpload}>
+                      Upload Song
+                    </button>
+                    <button style={styles.profileButton}>Edit Profile</button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -261,15 +311,26 @@ export default function HomePage({ username = 'username', onUpload }) {
                 <label htmlFor="playlistTitle">Playlist name</label>
                 <input
                   id="playlistTitle"
+                  style={styles.textInput}
                   value={playlistTitle}
                   maxLength={120}
                   onChange={(event) => setPlaylistTitle(event.target.value)}
                   required
                 />
-                <button type="submit" disabled={playlistActionState.type === 'loading'}>
+                <button
+                  type="submit"
+                  style={styles.actionButton}
+                  disabled={playlistActionState.type === 'loading'}
+                >
                   Create playlist
                 </button>
-                <button type="button" onClick={() => setIsCreatingPlaylist(false)}>Cancel</button>
+                <button
+                  type="button"
+                  style={styles.creamButton}
+                  onClick={() => setIsCreatingPlaylist(false)}
+                >
+                  Cancel
+                </button>
               </form>
             )}
 
@@ -277,13 +338,64 @@ export default function HomePage({ username = 'username', onUpload }) {
             {playlistLoadState.type === 'error' && <p role="alert">{playlistLoadState.message}</p>}
             {selectedPlaylistId && selectedPlaylist && (
               <section aria-label={`Playlist ${selectedPlaylist.title}`}>
-                <h2 style={styles.sectionBand}>{selectedPlaylist.title}</h2>
-                <p>
-                  Owned by {selectedPlaylist.ownerUsername} · Version {selectedPlaylist.version}
-                </p>
-                {selectedPlaylist.owner && (
+                <div style={styles.playlistHeader}>
+                  <div style={styles.playlistManagement}>
+                    <button
+                      type="button"
+                      style={styles.actionButton}
+                      aria-pressed={isEditingPlaylist}
+                      onClick={() => {
+                        setIsEditingPlaylist((isEditing) => !isEditing);
+                        setDraggedTrackId(null);
+                      }}
+                    >
+                      {isEditingPlaylist ? 'Done' : 'Edit'}
+                    </button>
+                    {selectedPlaylist.owner && (
+                      <>
+                        <button
+                          type="button"
+                          style={styles.actionButton}
+                          aria-expanded={isManagingCollaborators}
+                          onClick={() => setIsManagingCollaborators((isOpen) => !isOpen)}
+                        >
+                          Collaborators
+                        </button>
+                        <button
+                          type="button"
+                          style={styles.actionButton}
+                          onClick={async () => {
+                            if (!window.confirm(`Delete “${selectedPlaylist.title}”?`)) return;
+                            try {
+                              await deletePlaylist(selectedPlaylist.id);
+                              setSelectedPlaylistId(null);
+                              setSelectedPlaylist(null);
+                              setIsEditingPlaylist(false);
+                              setPlaylistActionState({ type: 'success', message: 'Playlist deleted.' });
+                              await refreshPlaylists();
+                            } catch (error) {
+                              setPlaylistActionState({
+                                type: 'error',
+                                message: error instanceof Error ? error.message : 'Could not delete the playlist.'
+                              });
+                            }
+                          }}
+                        >
+                          Delete playlist
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {isEditingPlaylist && (
+                  <p style={styles.playlistEditHint}>
+                    Drag a song onto another song to change its position.
+                  </p>
+                )}
+                {isManagingCollaborators && selectedPlaylist.owner && (
                   <div style={styles.playlistForm}>
                     <form
+                      style={styles.playlistManagement}
                       onSubmit={(event) => {
                         event.preventDefault();
                         const invitedUsername = collaboratorUsername.trim();
@@ -298,136 +410,78 @@ export default function HomePage({ username = 'username', onUpload }) {
                       <label htmlFor="collaboratorUsername">Invite collaborator</label>
                       <input
                         id="collaboratorUsername"
+                        style={styles.textInput}
                         value={collaboratorUsername}
                         onChange={(event) => setCollaboratorUsername(event.target.value)}
                         autoComplete="off"
+                        required
                       />
-                      <button type="submit">Invite</button>
+                      <button type="submit" style={styles.actionButton}>Invite</button>
                     </form>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!window.confirm(`Delete “${selectedPlaylist.title}”?`)) return;
-                        try {
-                          await deletePlaylist(selectedPlaylist.id);
-                          setSelectedPlaylistId(null);
-                          setSelectedPlaylist(null);
-                          setPlaylistActionState({ type: 'success', message: 'Playlist deleted.' });
-                          await refreshPlaylists();
-                        } catch (error) {
-                          setPlaylistActionState({
-                            type: 'error',
-                            message: error instanceof Error ? error.message : 'Could not delete the playlist.'
-                          });
-                        }
-                      }}
-                    >
-                      Delete playlist
-                    </button>
+                    {selectedPlaylist.collaborators.length > 0 && (
+                      <div style={styles.playlistManagement}>
+                        <span>Collaborators:</span>
+                        {selectedPlaylist.collaborators.map((collaborator) => (
+                          <span key={collaborator} style={styles.collaboratorChip}>
+                            {collaborator}
+                            <button
+                              type="button"
+                              style={styles.smallActionButton}
+                              aria-label={`Remove ${collaborator}`}
+                              onClick={() => performPlaylistAction(
+                                () => removePlaylistCollaborator(selectedPlaylist.id, collaborator),
+                                `${collaborator} was removed.`
+                              )}
+                            >
+                              Remove
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
-                {selectedPlaylist.collaborators.length > 0 && (
-                  <p>
-                    Collaborators: {selectedPlaylist.collaborators.map((collaborator) => (
-                      <span key={collaborator}>
-                        {collaborator}
-                        {selectedPlaylist.owner && (
+                <div style={styles.songList}>
+                  {selectedPlaylist.tracks.length === 0 && (
+                    <p>This playlist is empty. Visit Recently listened to add songs.</p>
+                  )}
+                  {selectedPlaylist.tracks.map((track) => (
+                    <SongCard
+                      key={track.id}
+                      song={recentSongs.find((song) => song.id === track.id) || track}
+                      isCurrent={currentSong?.id === track.id}
+                      onPlay={playSong}
+                      isDraggable={isEditingPlaylist}
+                      isDragging={draggedTrackId === track.id}
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData('text/plain', String(track.id));
+                        event.dataTransfer.effectAllowed = 'move';
+                        setDraggedTrackId(track.id);
+                      }}
+                      onDrop={() => dropTrackOn(track.id)}
+                      onDragEnd={() => setDraggedTrackId(null)}
+                      extraActions={isEditingPlaylist && (
+                        <div style={styles.playlistTrackActions}>
                           <button
                             type="button"
-                            aria-label={`Remove ${collaborator}`}
+                            style={styles.smallActionButton}
                             onClick={() => performPlaylistAction(
-                              () => removePlaylistCollaborator(selectedPlaylist.id, collaborator),
-                              `${collaborator} was removed.`
+                              () => removePlaylistTrack(selectedPlaylist.id, track.id, selectedPlaylist.version),
+                              'Song removed.'
                             )}
                           >
                             Remove
                           </button>
-                        )}{' '}
-                      </span>
-                    ))}
-                  </p>
-                )}
-                <div style={styles.playlistForm}>
-                  <label htmlFor="playlistSong">Add a song</label>
-                  <select
-                    id="playlistSong"
-                    value={songToAdd}
-                    onChange={(event) => setSongToAdd(event.target.value)}
-                  >
-                    <option value="">Choose a song</option>
-                    {recentSongs
-                      .filter((song) => song.status === 'READY'
-                        && !selectedPlaylist.tracks.some((track) => track.id === song.id))
-                      .map((song) => (
-                        <option key={song.id} value={song.id}>
-                          {song.title} — {song.artistName}
-                        </option>
-                      ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!songToAdd}
-                    onClick={() => performPlaylistAction(
-                      () => addPlaylistTrack(selectedPlaylist.id, songToAdd, selectedPlaylist.version),
-                      'Song added.'
-                    )}
-                  >
-                    Add song
-                  </button>
-                </div>
-                <div style={styles.songList}>
-                  {selectedPlaylist.tracks.length === 0 && <p>This playlist is empty. Add a song above.</p>}
-                  {selectedPlaylist.tracks.map((track, index) => (
-                    <article key={track.id} style={styles.playlistTrack}>
-                      <div>
-                        <strong>{track.title}</strong>
-                        <span> — {track.artistName}</span>
-                      </div>
-                      <div style={styles.playlistTrackActions}>
-                        <button
-                          type="button"
-                          disabled={index === 0}
-                          aria-label={`Move ${track.title} up`}
-                          onClick={() => performPlaylistAction(
-                            () => movePlaylistTrack(
-                              selectedPlaylist.id, track.id, index - 1, selectedPlaylist.version
-                            ),
-                            'Track order updated.'
-                          )}
-                        >
-                          Move up
-                        </button>
-                        <button
-                          type="button"
-                          disabled={index === selectedPlaylist.tracks.length - 1}
-                          aria-label={`Move ${track.title} down`}
-                          onClick={() => performPlaylistAction(
-                            () => movePlaylistTrack(
-                              selectedPlaylist.id, track.id, index + 1, selectedPlaylist.version
-                            ),
-                            'Track order updated.'
-                          )}
-                        >
-                          Move down
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => performPlaylistAction(
-                            () => removePlaylistTrack(selectedPlaylist.id, track.id, selectedPlaylist.version),
-                            'Song removed.'
-                          )}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </article>
+                        </div>
+                      )}
+                    />
                   ))}
                 </div>
               </section>
             )}
             {!selectedPlaylistId && !isCreatingPlaylist && (
               <>
-                <h2 style={styles.sectionBand}>Recently listened and uploaded</h2>
+                <h2 style={styles.sectionBand}>Recently listened</h2>
                 <div style={styles.songList}>
                   {songLoadState.type === 'loading' && <p>Loading uploaded songs…</p>}
                   {songLoadState.type === 'error' && <p role="alert">{songLoadState.message}</p>}
@@ -440,6 +494,8 @@ export default function HomePage({ username = 'username', onUpload }) {
                       song={song}
                       isCurrent={currentSong?.id === song.id}
                       onPlay={playSong}
+                      playlists={playlists}
+                      onAddToPlaylist={addSongToPlaylist}
                     />
                   ))}
                 </div>

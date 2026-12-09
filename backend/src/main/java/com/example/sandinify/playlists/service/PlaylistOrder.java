@@ -1,4 +1,4 @@
-package com.example.sandinify.playlists;
+package com.example.sandinify.playlists.service;
 
 import java.math.BigInteger;
 import java.util.List;

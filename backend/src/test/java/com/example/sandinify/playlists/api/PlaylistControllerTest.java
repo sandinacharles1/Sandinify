@@ -1,9 +1,10 @@
-package com.example.sandinify.playlists;
+package com.example.sandinify.playlists.api;
 
 import com.example.sandinify.RateLimiterService;
 import com.example.sandinify.auth.JwtService;
 import com.example.sandinify.auth.User;
 import com.example.sandinify.auth.UserRepository;
+import com.example.sandinify.playlists.repository.PlaylistTrackRepository;
 import com.example.sandinify.songs.Song;
 import com.example.sandinify.songs.SongRepository;
 import org.junit.jupiter.api.BeforeEach;

@@ -27,7 +27,7 @@ async function request(path, options = {}) {
 }
 
 async function editRequest(playlistId, path, method, body) {
-  const key = crypto.randomUUID();
+  let key = crypto.randomUUID();
   const send = (requestBody) => request(path, {
     method,
     headers: { 'Idempotency-Key': key },
@@ -42,6 +42,7 @@ async function editRequest(playlistId, path, method, body) {
     }
     if (error?.status === 409 && error.message.startsWith('Playlist changed;')) {
       const current = await fetchPlaylist(playlistId);
+      key = crypto.randomUUID();
       return send({ ...body, expectedVersion: current.version });
     }
     throw error;

@@ -1,4 +1,4 @@
-package com.example.sandinify.playlists;
+package com.example.sandinify.playlists.api;
 
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;

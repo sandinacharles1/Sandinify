@@ -50,7 +50,15 @@ public class RateLimitFilter extends OncePerRequestFilter {
         try (Scope scope = requestSpan.makeCurrent()) {
             try {
                 if ("OPTIONS".equals(request.getMethod())) {
-                    chain.doFilter(request, response);
+                    response.setHeader("Access-Control-Allow-Origin", corsAllowedOrigin);
+                    response.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+                    response.setHeader(
+                            "Access-Control-Allow-Headers",
+                            "Authorization, Content-Type, Idempotency-Key");
+                    response.setHeader(
+                            "Vary",
+                            "Origin, Access-Control-Request-Method, Access-Control-Request-Headers");
+                    response.setStatus(HttpServletResponse.SC_NO_CONTENT);
                     return;
                 }
 
