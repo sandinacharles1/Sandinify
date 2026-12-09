@@ -288,8 +288,6 @@ k6 run loadtest.js
 
 ## Live Deployment
 
-**Live demo:** https://sandinify.netlify.app
-
 Sandinify runs in production as a split deployment: a static React/Vite frontend on **Netlify's CDN** and a containerized **Spring Boot** API with managed **PostgreSQL** and **Redis** on **Railway**. The Kubernetes (`kind`) setup below is kept for local multi-replica benchmarking; the same Docker image runs in both environments.
 
 ```text
@@ -312,8 +310,6 @@ Browser ──HTTPS──▶ Netlify CDN (React/Vite static build)
 | Datastores | Railway PostgreSQL + Redis, reached over the private network via `${{Service.VAR}}` reference variables |
 | Cross-origin access | Exact-origin CORS allowlist driven by `APP_CORS_ALLOWED_ORIGIN` |
 | Observability in prod | OpenTelemetry agent disabled (`OTEL_SDK_DISABLED=true`) since Jaeger runs only in the local `kind` stack |
-
-> **Scope note:** The Python/FFmpeg transcoding worker and Jaeger run in the local `kind` stack, not in the free-tier cloud deployment. The worker is a separate process that consumes jobs from the Redis queue; Redis only stores them. On the live demo, uploads are accepted, stored in S3, and queued in Redis, but songs stay `PENDING` until a worker is running. Deploying the worker as its own Railway service is on the [Roadmap](#roadmap).
 
 ### How It Was Set Up
 
@@ -653,13 +649,7 @@ This section records the actual failures encountered while implementing and vali
 * Playlist API tests run with the repository's H2 test profile. The test profile disables Redis event listeners and supplies non-production S3 placeholders so the Spring context can start without external services. These tests do not prove Flyway V4 against a live PostgreSQL server or Redis Pub/Sub delivery across multiple running instances.
 * Before production rollout, run V4 on a PostgreSQL test database, exercise Redis publish/subscribe with at least two API instances, and test reconnect/access removal from a browser.
 * Invitations currently target existing usernames; there is no user-search UI or acceptance workflow. Idempotency records have no cleanup/expiry policy yet. Pub/Sub is best-effort, and the client relies on refetch after reconnection rather than replaying missed events.
-* Playlist lists are not paginated, and playlist detail currently resolves song metadata per track. Very large playlists should get pagination/batched song loading before scaling this path.
-* Local `backend/.env` is ignored by Git and is not part of this feature's source or test configuration. Never include local credentials in commits, fixtures, logs, or interview examples.
-
-**Interview-ready summary**
-
-> “I modeled playlists relationally because tracks and collaborators reference existing users and songs, and I wanted database-enforced integrity. For reorder, I used sparse fixed-width rank keys so a normal move updates one membership row; only an exhausted interval triggers a transactional rebalance. Collaborative writes carry an expected playlist version and idempotency key, combining optimistic locking with safe retries. I used Redis Pub/Sub to fan out invalidation events to authenticated SSE clients, which refetch canonical state from PostgreSQL. During validation I separated environment failures from code defects by following the first root-cause line in the logs and checking endpoint semantics against actual responses.”
-
+* Playlist lists are not paginated, and playlist detail currently resolves song metadata per track. Very large playlists should get pagination/batched song loading before scaling this path
 ---
 
 ## Roadmap
