@@ -1,21 +1,12 @@
 import React from 'react';
 import { styles } from './Styles';
 
-// The left bar: a short list of playlists with a "Show more" button at the bottom.
-// The big treble clef and floating notes are decoration drawn behind the list.
-// The playlist names and song counts are fake placeholders.
-export default function Sidebar() {
-  const playlists = [
-    { name: 'Liked Songs', count: 128 },
-    { name: 'Study Beats', count: 42 },
-    { name: 'Rainy Day', count: 31 },
-    { name: 'Road Trip', count: 57 },
-    { name: 'Late Night Drive', count: 24 },
-    { name: 'Throwbacks', count: 88 },
-    { name: 'Workout', count: 19 },
-    { name: 'Sleepy Piano', count: 15 },
-  ];
-
+export default function Sidebar({
+  playlists,
+  selectedPlaylistId,
+  onSelectPlaylist,
+  onCreatePlaylist
+}) {
   return (
     <aside style={styles.sidebar}>
       {/* decoration */}
@@ -24,19 +15,35 @@ export default function Sidebar() {
       <span style={{ ...styles.floatNote, left: '70px', top: '380px', fontSize: '3rem' }}>♫</span>
       <span style={{ ...styles.floatNote, left: '20px', top: '470px', fontSize: '2rem' }}>♬</span>
 
+      <h2 style={styles.playlistHeading}>Your playlists</h2>
+      <button
+        type="button"
+        aria-pressed={selectedPlaylistId === null}
+        onClick={() => onSelectPlaylist(null)}
+        style={selectedPlaylistId === null ? { ...styles.playlistItem, ...styles.playlistActive } : styles.playlistItem}
+      >
+        Recently listened
+      </button>
+      {playlists.length === 0 && <p style={styles.playlistEmpty}>No playlists yet.</p>}
       <ul style={styles.playlistList}>
-        {playlists.map((playlist, index) => (
-          <li
-            key={playlist.name}
-            // The first playlist is highlighted to show what a selected one looks like
-            style={index === 0 ? { ...styles.playlistItem, ...styles.playlistActive } : styles.playlistItem}
-          >
-            {playlist.name} ({playlist.count})
+        {playlists.map((playlist) => (
+          <li key={playlist.id}>
+            <button
+              type="button"
+              aria-pressed={selectedPlaylistId === playlist.id}
+              onClick={() => onSelectPlaylist(playlist.id)}
+              style={selectedPlaylistId === playlist.id
+                ? { ...styles.playlistItem, ...styles.playlistActive }
+                : styles.playlistItem}
+            >
+              {playlist.title} ({playlist.trackCount})
+            </button>
           </li>
         ))}
       </ul>
-
-      <button style={styles.showMore}>Show more</button>
+      <button type="button" style={styles.showMore} onClick={onCreatePlaylist}>
+        New playlist
+      </button>
     </aside>
   );
 }
