@@ -663,7 +663,6 @@ This section records the actual failures encountered while implementing and vali
 ---
 
 ## Roadmap
-- **Deploy the Transcoding Worker to Railway:** Run `backend/transcoding_worker` as its own service so uploads on the live demo transition from `PENDING` to `READY` and become playable.
 - **Audio Frequency Feature Extraction:** Integrate DSP spectral analysis pipeline (`song_upload/audio_analysis/`) into the transcoding worker to generate audio embeddings.
 - **Semantic Book Matching:** Vector similarity search mapping track frequency/mood embeddings to thematic book recommendations.
 - **Trending & Analytics:** Real-time playback tracking and top-tracks aggregation.
