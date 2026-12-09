@@ -2,9 +2,8 @@
 
 **Sandinify** is a distributed audio streaming and media processing backend built with **Java (Spring Boot)**, **Python**, **PostgreSQL**, **Redis**, **AWS S3**, and **Kubernetes**. It ingests raw audio files, transcodes them asynchronously into multi-bitrate HLS (HTTP Live Streaming) chunks via an FFmpeg worker pipeline, and serves authenticated streams with client-side throughput adaptation.
 
-The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed tracing, benchmarked with **k6** across multi-pod Kubernetes replicas, and protected by an atomic Redis/Lua token-bucket rate limiter. The frontend is deployed on Netlify and the API, PostgreSQL, and Redis run on Railway ([live demo](https://sandinify.netlify.app)).
+The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed tracing, benchmarked with **k6** across multi-pod Kubernetes replicas, and protected by an atomic Redis/Lua token-bucket rate limiter. The frontend is deployed on Netlify and the API, PostgreSQL, and Redis run on Railway ([live demo]()).
 
-Link: https://sandinify.netlify.app/
 
 ---
 
