@@ -143,9 +143,10 @@ class PlaylistControllerTest {
         addTrack(aliceToken, playlistId, thirdSong.getId(), 2, "dense-add-third");
 
         var ranks = trackRepository.findAllByIdPlaylistIdOrderByOrderKey(playlistId);
-        for (int i = 0; i < ranks.size(); i++) {
-            ranks.get(i).setOrderKey(String.format("%038d", i + 1));
-        }
+        String adjacentPrefix = "a".repeat(37);
+        ranks.get(0).setOrderKey(adjacentPrefix + "a");
+        ranks.get(1).setOrderKey(adjacentPrefix + "b");
+        ranks.get(2).setOrderKey(adjacentPrefix + "c");
         trackRepository.saveAll(ranks);
         trackRepository.flush();
 

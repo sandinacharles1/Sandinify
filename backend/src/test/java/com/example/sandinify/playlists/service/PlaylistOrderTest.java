@@ -18,7 +18,9 @@ class PlaylistOrderTest {
         assertTrue(first.compareTo(between) < 0);
         assertTrue(between.compareTo(second) < 0);
         assertNotEquals(first, second);
+        assertTrue(first.matches("[a-z]{38}"));
         assertTrue(PlaylistOrder.at(0, 3).compareTo(PlaylistOrder.at(1, 3)) < 0);
+        assertTrue(PlaylistOrder.temporaryAt(0, 2).matches("Z[a-z]{37}"));
     }
 
     @Test
