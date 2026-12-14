@@ -55,7 +55,8 @@ This website is primarily for the use of independent artists who own the work th
 ---
 
 ## Homepage Preview
-<img width="1610" height="841" alt="image" src="https://github.com/user-attachments/assets/99ab926d-2cf9-4b8d-b74f-0e300db04d3b" />
+<img width="1891" height="866" alt="image" src="https://github.com/user-attachments/assets/96866cff-d2c9-4095-abbf-ba328b7f4e45" />
+
 
 ## Sandinify User Authentication Section
 ![User Authentication Diagram](assets/User_Auth_Diagram.png)
