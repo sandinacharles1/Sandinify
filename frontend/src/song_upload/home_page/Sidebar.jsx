@@ -4,6 +4,7 @@ import { styles } from './Styles';
 export default function Sidebar({
   playlists,
   selectedPlaylistId,
+  isRecentlyPlayedActive,
   onSelectPlaylist,
   onCreatePlaylist
 }) {
@@ -18,11 +19,13 @@ export default function Sidebar({
       <h2 style={styles.playlistHeading}>Your playlists</h2>
       <button
         type="button"
-        aria-pressed={selectedPlaylistId === null}
+        aria-pressed={selectedPlaylistId === null && !isRecentlyPlayedActive}
         onClick={() => onSelectPlaylist(null)}
-        style={selectedPlaylistId === null ? { ...styles.playlistItem, ...styles.playlistActive } : styles.playlistItem}
+        style={selectedPlaylistId === null && !isRecentlyPlayedActive
+          ? { ...styles.playlistItem, ...styles.playlistActive }
+          : styles.playlistItem}
       >
-        Recently listened
+        Your Library
       </button>
       {playlists.length === 0 && <p style={styles.playlistEmpty}>No playlists yet.</p>}
       <ul style={styles.playlistList}>

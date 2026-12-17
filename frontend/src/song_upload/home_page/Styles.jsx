@@ -178,25 +178,10 @@ export const styles = {
     fontSize: '1rem',
     cursor: 'pointer',
   },
-  searchBox: {
-    display: 'flex',
-    gap: '6px',
-    paddingBottom: '8px',
-  },
-  searchInput: {
-    padding: '5px 12px',
-    border: `1px solid ${colors.line}`,
-    borderRadius: '8px',
-    background: 'rgba(255, 255, 255, 0.85)',
-    fontFamily: 'inherit',
-    fontSize: '0.95rem',
-    color: colors.darkGreen,
-    outline: 'none',
-  },
-  searchButton: {
-    ...creamButton,
-    background: 'linear-gradient(#f4f4f4, #dcdcdc)',
-    border: '1px solid #b8b8b8',
+  tabActive: {
+    background: 'linear-gradient(#ffffff, #ffdce5)',
+    borderColor: colors.pinkDeep,
+    fontWeight: '700',
   },
 
   // ---------- BODY ----------

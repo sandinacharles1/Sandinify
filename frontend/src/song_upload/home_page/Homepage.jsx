@@ -41,6 +41,7 @@ export default function HomePage({ username = 'username', onUpload }) {
   const [historyActionMessage, setHistoryActionMessage] = useState('');
   const [historyActionError, setHistoryActionError] = useState(false);
   const [songLoadState, setSongLoadState] = useState({ type: 'loading', message: '' });
+  const [isRecentlyPlayedActive, setIsRecentlyPlayedActive] = useState(false);
   const [playlists, setPlaylists] = useState([]);
   const [playlistLoadState, setPlaylistLoadState] = useState({ type: 'loading', message: '' });
   const [selectedPlaylistId, setSelectedPlaylistId] = useState(null);
@@ -352,14 +353,25 @@ export default function HomePage({ username = 'username', onUpload }) {
   return (
     <div style={styles.page}>
       <div style={styles.wrapper}>
-        <Header username={username} onUpload={onUpload} />
+        <Header
+          username={username}
+          onUpload={onUpload}
+          isRecentlyPlayedActive={isRecentlyPlayedActive}
+          onSelectRecentlyPlayed={() => {
+            setSelectedPlaylistId(null);
+            setIsCreatingPlaylist(false);
+            setIsRecentlyPlayedActive(true);
+          }}
+        />
 
         <div style={styles.body}>
           <Sidebar
             playlists={playlists}
             selectedPlaylistId={selectedPlaylistId}
+            isRecentlyPlayedActive={isRecentlyPlayedActive}
             onSelectPlaylist={(playlistId) => {
               setSelectedPlaylistId(playlistId);
+              setIsRecentlyPlayedActive(false);
               setIsCreatingPlaylist(false);
               setIsManagingCollaborators(false);
               setIsEditingPlaylist(false);
@@ -369,6 +381,7 @@ export default function HomePage({ username = 'username', onUpload }) {
             onCreatePlaylist={() => {
               setIsCreatingPlaylist((isOpen) => !isOpen);
               setSelectedPlaylistId(null);
+              setIsRecentlyPlayedActive(false);
               setIsManagingCollaborators(false);
               setIsEditingPlaylist(false);
               setDraggedTrackId(null);
@@ -541,7 +554,7 @@ export default function HomePage({ username = 'username', onUpload }) {
                 )}
                 <div style={styles.songList}>
                   {selectedPlaylist.tracks.length === 0 && (
-                    <p>This playlist is empty. Visit Recently listened to add songs.</p>
+                    <p>This playlist is empty. Use Your Library to add songs.</p>
                   )}
                   {selectedPlaylist.tracks.map((track) => (
                     <SongCard
@@ -577,9 +590,9 @@ export default function HomePage({ username = 'username', onUpload }) {
                 </div>
               </section>
             )}
-            {!selectedPlaylistId && !isCreatingPlaylist && (
-              <>
-                <h2 style={styles.sectionBand}>Recently Played</h2>
+            {!selectedPlaylistId && !isCreatingPlaylist && isRecentlyPlayedActive && (
+              <section aria-labelledby="recentlyPlayedHeading">
+                <h2 id="recentlyPlayedHeading" style={styles.sectionBand}>Recently Played</h2>
                 {historyLoadState.type === 'loading' && (
                   <p role="status">Loading listening history…</p>
                 )}
@@ -616,7 +629,11 @@ export default function HomePage({ username = 'username', onUpload }) {
                     {historyActionMessage}
                   </p>
                 )}
+              </section>
+            )}
 
+            {!selectedPlaylistId && !isCreatingPlaylist && !isRecentlyPlayedActive && (
+              <>
                 <h2 style={styles.sectionBand}>Your Library</h2>
                 <div style={styles.songList}>
                   {songLoadState.type === 'loading' && <p>Loading uploaded songs…</p>}

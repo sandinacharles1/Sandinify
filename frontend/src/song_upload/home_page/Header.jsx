@@ -4,9 +4,12 @@ import { Pudding, Sparkle } from './Decor';
 
 // The top of the page: the pink banner (title, pictures, buttons) and the tab bar under it.
 // "username" is a placeholder. Later it will come from the logged-in user.
-export default function Header({ username = 'username', onUpload }) {
-  const tabs = ['Song Editor', 'Top Songs', 'AI Music Finder', 'AI Book Finder', 'Friends'];
-
+export default function Header({
+  username = 'username',
+  onUpload,
+  isRecentlyPlayedActive,
+  onSelectRecentlyPlayed
+}) {
   return (
     <header>
       {/* BANNER */}
@@ -40,14 +43,14 @@ export default function Header({ username = 'username', onUpload }) {
       {/* TAB BAR */}
       <nav style={styles.tabBar}>
         <div style={styles.tabs}>
-          {tabs.map((name) => (
-            <button key={name} style={styles.tab}>{name}</button>
-          ))}
-        </div>
-
-        <div style={styles.searchBox}>
-          <input type="text" placeholder="Search songs" style={styles.searchInput} />
-          <button style={styles.searchButton}>Search</button>
+          <button
+            type="button"
+            style={isRecentlyPlayedActive ? { ...styles.tab, ...styles.tabActive } : styles.tab}
+            aria-current={isRecentlyPlayedActive ? 'page' : undefined}
+            onClick={onSelectRecentlyPlayed}
+          >
+            Recently Played
+          </button>
         </div>
       </nav>
     </header>
