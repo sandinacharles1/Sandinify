@@ -26,10 +26,12 @@ for the next track edit. The client retries once using the latest version when
 it receives a stale-version conflict; if another edit races with that retry, it
 returns `409 Conflict` and the client should reload before asking the user to retry.
 
-Track order uses fixed-width decimal rank strings. Most moves update only the
-moved track's rank. When a rank interval is exhausted, the service rebalances
-the playlist's ranks in one transaction. Playlist rows use JPA optimistic
-locking so simultaneous collaborators cannot silently overwrite one another.
+Track order uses variable-length lowercase rank strings sorted lexicographically.
+New playlists begin with `a`, `b`, ... `z`; additions at the end continue with
+`za`, `zb`, etc. Middle inserts use a key between their neighbors. Most moves
+update only the moved track's rank; if no key fits, the service rebalances the
+playlist's ranks in one transaction. Playlist rows use JPA optimistic locking
+so simultaneous collaborators cannot silently overwrite one another.
 
 Successful edits publish Redis Pub/Sub events for every application instance.
 The authenticated SSE stream sends heartbeats and reconnects/resynchronizes in

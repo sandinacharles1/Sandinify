@@ -4,52 +4,117 @@ import java.math.BigInteger;
 
 final class PlaylistOrder {
 
-    static final int KEY_WIDTH = 38;
+    static final int MAX_KEY_LENGTH = 255;
     private static final BigInteger BASE = BigInteger.valueOf(26);
-    private static final BigInteger MAX = BASE.pow(KEY_WIDTH).subtract(BigInteger.ONE);
 
     private PlaylistOrder() {}
 
     static String between(String lower, String upper) {
-        BigInteger low = lower == null ? BigInteger.ZERO : parse(lower);
-        BigInteger high = upper == null ? MAX : parse(upper);
-        if (high.subtract(low).compareTo(BigInteger.ONE) <= 0) {
-            return null;
+        if (lower != null) {
+            validate(lower);
         }
-        return format(low.add(high).divide(BigInteger.TWO), KEY_WIDTH);
+        if (upper != null) {
+            validate(upper);
+        }
+        if (lower != null && upper != null && lower.compareTo(upper) >= 0) {
+            throw new IllegalArgumentException("The lower playlist rank must precede the upper rank.");
+        }
+        if (lower == null && upper == null) {
+            return "a";
+        }
+
+        String candidate;
+        if (lower == null) {
+            candidate = before(upper);
+        } else if (upper == null) {
+            candidate = after(lower);
+        } else {
+            candidate = betweenExisting(lower, upper);
+        }
+        return candidate != null && candidate.length() <= MAX_KEY_LENGTH ? candidate : null;
     }
 
     static String at(int index, int size) {
-        return format(spacedValue(index, size, KEY_WIDTH), KEY_WIDTH);
+        validateIndex(index, size);
+        int width = 1;
+        BigInteger max = BASE.pow(width).subtract(BigInteger.ONE);
+        BigInteger divisor = BigInteger.valueOf((long) size + 1);
+        while (max.divide(divisor).compareTo(BigInteger.TWO) < 0) {
+            width++;
+            max = BASE.pow(width).subtract(BigInteger.ONE);
+        }
+        BigInteger spacing = max.divide(divisor);
+        return format(spacing.multiply(BigInteger.valueOf((long) index + 1)), width);
     }
 
     static String temporaryAt(int index, int size) {
-        int width = KEY_WIDTH - 1;
-        return "Z" + format(spacedValue(index, size, width), width);
+        validateIndex(index, size);
+        return "~" + index;
     }
 
-    private static BigInteger spacedValue(int index, int size, int width) {
+    private static String before(String upper) {
+        if (upper.length() == 1 && upper.charAt(0) == 'a') {
+            return null;
+        }
+        char first = upper.charAt(0);
+        if (first == 'a') {
+            return "a";
+        }
+        return String.valueOf((char) ('a' + (first - 'a') / 2));
+    }
+
+    private static String after(String lower) {
+        char last = lower.charAt(lower.length() - 1);
+        if (last < 'z') {
+            return lower.substring(0, lower.length() - 1) + (char) (last + 1);
+        }
+        return lower + "a";
+    }
+
+    private static String betweenExisting(String lower, String upper) {
+        int common = 0;
+        while (common < lower.length()
+                && common < upper.length()
+                && lower.charAt(common) == upper.charAt(common)) {
+            common++;
+        }
+
+        if (common == lower.length()) {
+            String upperSuffix = upper.substring(common);
+            char first = upperSuffix.charAt(0);
+            if (first == 'a' && upperSuffix.length() > 1) {
+                return lower + "a";
+            }
+            if (first == 'a') {
+                return null;
+            }
+            return lower + (char) ('a' + (first - 'a') / 2);
+        }
+
+        int lowerDigit = lower.charAt(common) - 'a';
+        int upperDigit = upper.charAt(common) - 'a';
+        if (upperDigit - lowerDigit > 1) {
+            return lower.substring(0, common) + (char) ('a' + (lowerDigit + upperDigit) / 2);
+        }
+        return lower + "z";
+    }
+
+    private static void validateIndex(int index, int size) {
         if (index < 0 || size <= 0 || index >= size) {
             throw new IllegalArgumentException("Rank index must be within the playlist size.");
         }
-        BigInteger max = BASE.pow(width).subtract(BigInteger.ONE);
-        BigInteger spacing = max.divide(BigInteger.valueOf((long) size + 1));
-        return spacing.multiply(BigInteger.valueOf((long) index + 1));
     }
 
-    private static BigInteger parse(String key) {
-        if (key.length() != KEY_WIDTH) {
-            throw new IllegalArgumentException("Playlist rank keys must have a fixed width.");
+    private static void validate(String key) {
+        if (key.isEmpty() || key.length() > MAX_KEY_LENGTH) {
+            throw new IllegalArgumentException("Playlist rank keys must have a supported length.");
         }
-        BigInteger value = BigInteger.ZERO;
         for (int i = 0; i < key.length(); i++) {
             char character = key.charAt(i);
             if (character < 'a' || character > 'z') {
                 throw new IllegalArgumentException("Playlist rank keys may contain lowercase letters only.");
             }
-            value = value.multiply(BASE).add(BigInteger.valueOf(character - 'a'));
         }
-        return value;
     }
 
     private static String format(BigInteger value, int width) {
