@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import subprocess
 from pathlib import Path
 from unittest.mock import ANY, Mock, call, patch
 
@@ -111,6 +112,7 @@ class TranscodingOutputTest(unittest.TestCase):
             self.assertEqual(1, run.call_count)
             self.assertIn("-c:a", run.call_args.args[0])
             self.assertIn("libmp3lame", run.call_args.args[0])
+            self.assertEqual(300, run.call_args.kwargs["timeout"])
             playlist = (output_dir / "master.m3u8").read_text(encoding="utf-8")
             self.assertIn("96k/index.m3u8", playlist)
             self.assertNotIn("160k/index.m3u8", playlist)
@@ -123,6 +125,39 @@ class TranscodingOutputTest(unittest.TestCase):
             "processed/42/96k/chunk_000.ts",
             output_key(42, Path("96k/chunk_000.ts")),
         )
+
+    def test_retries_transient_failures_with_backoff(self):
+        settings = Settings(
+            redis_url="redis://localhost",
+            database_host="localhost",
+            database_name="test",
+            database_user="test",
+            database_password="test",
+            bucket_name="bucket",
+            aws_region="us-east-1",
+            public_base_url="https://bucket.s3.us-east-1.amazonaws.com",
+            max_transient_attempts=3,
+            retry_backoff_seconds=0.5,
+        )
+        s3_client = Mock()
+        timeout = subprocess.TimeoutExpired("ffmpeg", 300)
+        with (
+            patch("main.set_processing", return_value="test-token"),
+            patch("main.renew_processing_lease", return_value=True),
+            patch("main.transcode", side_effect=[timeout, None, None]),
+            patch("main.upload_outputs"),
+            patch("main.set_ready", return_value=True),
+            patch("main.time.sleep") as sleep,
+        ):
+            from main import process_job
+
+            process_job(
+                {"song_id": 42, "s3_key": "raw/42/original.mp3"},
+                settings,
+                s3_client,
+            )
+
+        sleep.assert_called_once_with(0.5)
 
     def test_manifest_and_chunk_mime_types(self):
         self.assertEqual(

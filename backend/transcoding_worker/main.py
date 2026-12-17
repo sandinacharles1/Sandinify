@@ -3,6 +3,9 @@ import logging
 import os
 import subprocess
 import tempfile
+import threading
+import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +34,10 @@ class Settings:
     bucket_name: str
     aws_region: str
     public_base_url: str
+    ffmpeg_timeout_seconds: int = 300
+    lease_seconds: int = 900
+    max_transient_attempts: int = 3
+    retry_backoff_seconds: float = 2.0
 
 
 def build_master_playlist(tiers: tuple[Tier, ...] = TIERS) -> str:
@@ -45,7 +52,7 @@ def build_master_playlist(tiers: tuple[Tier, ...] = TIERS) -> str:
     return "\n".join(lines) + "\n"
 
 
-def get_source_bitrate_kbps(source: Path) -> int:
+def get_source_bitrate_kbps(source: Path, timeout_seconds: int = 300) -> int:
     result = subprocess.run(
         [
             "ffprobe",
@@ -60,6 +67,7 @@ def get_source_bitrate_kbps(source: Path) -> int:
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout_seconds,
     )
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed: {result.stderr[-1000:]}")
@@ -125,58 +133,89 @@ def database_connection(settings: Settings):
     )
 
 
-def set_processing(settings: Settings, song_id: int) -> bool:
+def set_processing(settings: Settings, song_id: int) -> str | None:
     with database_connection(settings) as connection:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT status FROM songs WHERE id = %s", (song_id,))
-            row = cursor.fetchone()
-            if row is None:
-                raise ValueError(f"Song {song_id} does not exist")
-            if row[0] == "READY":
-                return False
+            token = str(uuid.uuid4())
             cursor.execute(
                 """
                 UPDATE songs
-                SET status = 'PROCESSING', manifest_url = NULL, failure_reason = NULL
-                WHERE id = %s
+                SET status = 'PROCESSING',
+                    manifest_url = NULL,
+                    failure_reason = NULL,
+                    processing_started_at = NOW(),
+                    processing_token = %s,
+                    processing_attempts = processing_attempts + 1
+                WHERE id = %s AND status = 'PENDING'
                 """,
-                (song_id,),
+                (token, song_id),
             )
-    return True
+            return token if cursor.rowcount == 1 else None
 
 
-def set_ready(settings: Settings, song_id: int, manifest_url: str) -> None:
-    with database_connection(settings) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                UPDATE songs
-                SET status = 'READY', manifest_url = %s, failure_reason = NULL
-                WHERE id = %s
-                """,
-                (manifest_url, song_id),
-            )
-            if cursor.rowcount != 1:
-                raise ValueError(f"Could not mark song {song_id} READY")
-
-
-def set_failed(settings: Settings, song_id: int, error: Exception) -> None:
+def renew_processing_lease(
+    settings: Settings, song_id: int, processing_token: str
+) -> bool:
     with database_connection(settings) as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
                 UPDATE songs
-                SET status = 'FAILED', failure_reason = %s
+                SET processing_started_at = NOW()
                 WHERE id = %s
+                  AND status = 'PROCESSING'
+                  AND processing_token = %s
                 """,
-                (str(error)[:500], song_id),
+                (song_id, processing_token),
             )
-            if cursor.rowcount != 1:
-                raise ValueError(f"Could not mark song {song_id} FAILED")
+            return cursor.rowcount == 1
 
 
-def transcode(source: Path, output_dir: Path) -> None:
-    source_bitrate_kbps = get_source_bitrate_kbps(source)
+def set_ready(
+    settings: Settings, song_id: int, manifest_url: str, processing_token: str
+) -> bool:
+    with database_connection(settings) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE songs
+                SET status = 'READY',
+                    manifest_url = %s,
+                    failure_reason = NULL,
+                    processing_started_at = NULL,
+                    processing_token = NULL
+                WHERE id = %s
+                  AND status = 'PROCESSING'
+                  AND processing_token = %s
+                """,
+                (manifest_url, song_id, processing_token),
+            )
+            return cursor.rowcount == 1
+
+
+def set_failed(
+    settings: Settings, song_id: int, error: Exception, processing_token: str
+) -> bool:
+    with database_connection(settings) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE songs
+                SET status = 'FAILED',
+                    failure_reason = %s,
+                    processing_started_at = NULL,
+                    processing_token = NULL
+                WHERE id = %s
+                  AND status = 'PROCESSING'
+                  AND processing_token = %s
+                """,
+                (str(error)[:500], song_id, processing_token),
+            )
+            return cursor.rowcount == 1
+
+
+def transcode(source: Path, output_dir: Path, timeout_seconds: int = 300) -> None:
+    source_bitrate_kbps = get_source_bitrate_kbps(source, timeout_seconds)
     tiers = select_tiers(source_bitrate_kbps)
     logger.info(
         "Source bitrate is approximately %s kbps; generating %s",
@@ -217,7 +256,13 @@ def transcode(source: Path, output_dir: Path) -> None:
             str(tier_dir / "chunk_%03d.ts"),
             str(tier_dir / "index.m3u8"),
         ]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_seconds,
+        )
         if result.returncode != 0:
             raise RuntimeError(
                 f"FFmpeg failed for {folder}: {result.stderr[-1000:]}"
@@ -253,24 +298,77 @@ def process_job(job: dict, settings: Settings, s3_client) -> None:
     if not isinstance(song_id, int) or song_id <= 0 or not isinstance(source_key, str):
         raise ValueError("Queue job must contain a positive song_id and s3_key")
 
-    if not set_processing(settings, song_id):
-        logger.info("Song %s is already READY; skipping duplicate job", song_id)
+    processing_token = set_processing(settings, song_id)
+    if processing_token is None:
+        logger.info("Song %s is not pending; skipping duplicate job", song_id)
         return
 
-    try:
-        with tempfile.TemporaryDirectory(prefix=f"song-{song_id}-") as temp_dir:
-            work_dir = Path(temp_dir)
-            source = work_dir / "original"
-            output_dir = work_dir / "processed"
-            output_dir.mkdir()
-            s3_client.download_file(settings.bucket_name, source_key, str(source))
-            transcode(source, output_dir)
-            upload_outputs(s3_client, settings.bucket_name, song_id, output_dir)
-        set_ready(settings, song_id, manifest_url(settings, song_id))
-        logger.info("Song %s transcoding completed", song_id)
-    except Exception as error:
-        set_failed(settings, song_id, error)
-        logger.exception("Song %s transcoding failed", song_id)
+    for attempt in range(1, settings.max_transient_attempts + 1):
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"song-{song_id}-") as temp_dir:
+                work_dir = Path(temp_dir)
+                source = work_dir / "original"
+                output_dir = work_dir / "processed"
+                output_dir.mkdir()
+                s3_client.download_file(
+                    settings.bucket_name, source_key, str(source)
+                )
+                transcode(source, output_dir, settings.ffmpeg_timeout_seconds)
+                upload_outputs(
+                    s3_client, settings.bucket_name, song_id, output_dir
+                )
+            if not renew_processing_lease(
+                settings, song_id, processing_token
+            ):
+                logger.warning(
+                    "Lease expired or changed before Song %s could become READY",
+                    song_id,
+                )
+                return
+            if not set_ready(
+                settings,
+                song_id,
+                manifest_url(settings, song_id),
+                processing_token,
+            ):
+                logger.warning(
+                    "Lease expired or changed before Song %s could become READY",
+                    song_id,
+                )
+                return
+            logger.info("Song %s transcoding completed", song_id)
+            return
+        except ValueError as error:
+            if not set_failed(settings, song_id, error, processing_token):
+                logger.warning(
+                    "Lease expired or changed before permanent failure for song %s could be recorded",
+                    song_id,
+                )
+                return
+            logger.error("Permanent processing failure for song %s: %s", song_id, error)
+            raise
+        except Exception as error:
+            if attempt >= settings.max_transient_attempts:
+                if not set_failed(settings, song_id, error, processing_token):
+                    logger.warning(
+                        "Lease expired or changed before failure for song %s could be recorded",
+                        song_id,
+                    )
+                    return
+                logger.exception(
+                    "Song %s exhausted transient retries", song_id
+                )
+                raise
+            renew_processing_lease(settings, song_id, processing_token)
+            delay = settings.retry_backoff_seconds * (2 ** (attempt - 1))
+            logger.warning(
+                "Transient failure for song %s (attempt %s/%s); retrying in %.1fs",
+                song_id,
+                attempt,
+                settings.max_transient_attempts,
+                delay,
+            )
+            time.sleep(delay)
 
 
 def load_settings() -> Settings:
@@ -288,6 +386,16 @@ def load_settings() -> Settings:
         bucket_name=bucket_name,
         aws_region=aws_region,
         public_base_url=public_base_url,
+        ffmpeg_timeout_seconds=int(
+            os.getenv("FFMPEG_TIMEOUT_SECONDS", "300")
+        ),
+        lease_seconds=int(os.getenv("JOB_LEASE_SECONDS", "900")),
+        max_transient_attempts=int(
+            os.getenv("MAX_TRANSIENT_ATTEMPTS", "3")
+        ),
+        retry_backoff_seconds=float(
+            os.getenv("RETRY_BACKOFF_SECONDS", "2")
+        ),
     )
 
 
@@ -321,17 +429,77 @@ def run_worker(redis_client, s3_client, settings: Settings) -> None:
             redis_client.lpush(DEAD_LETTER_QUEUE_KEY, raw_job)
             redis_client.lrem(PROCESSING_QUEUE_KEY, 1, raw_job)
             continue
-        except Exception:
-            logger.exception("Could not process queue job")
+        except Exception as error:
+            logger.exception(
+                "Moving exhausted/transient-failure job to dead-letter queue: %s",
+                error,
+            )
+            redis_client.lpush(DEAD_LETTER_QUEUE_KEY, raw_job)
+            redis_client.lrem(PROCESSING_QUEUE_KEY, 1, raw_job)
             continue
         redis_client.lrem(PROCESSING_QUEUE_KEY, 1, raw_job)
 
 
-def recover_in_flight_jobs(redis_client) -> None:
+def reset_stale_processing_jobs(settings: Settings) -> list[int]:
+    with database_connection(settings) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE songs
+                SET status = 'PENDING',
+                    manifest_url = NULL,
+                    processing_started_at = NULL,
+                    processing_token = NULL
+                WHERE status = 'PROCESSING'
+                  AND processing_started_at IS NOT NULL
+                  AND processing_started_at <
+                      NOW() - (%s * INTERVAL '1 second')
+                RETURNING id
+                """,
+                (settings.lease_seconds,),
+            )
+            return [row[0] for row in cursor.fetchall()]
+
+
+def requeue_stale_jobs(redis_client, settings: Settings) -> None:
+    stale_song_ids = set(reset_stale_processing_jobs(settings))
+    if not stale_song_ids:
+        return
+
+    raw_jobs = redis_client.lrange(PROCESSING_QUEUE_KEY, 0, -1)
+    for raw_job in raw_jobs:
+        try:
+            job = json.loads(raw_job)
+            song_id = job.get("song_id") if isinstance(job, dict) else None
+        except json.JSONDecodeError:
+            continue
+        if song_id not in stale_song_ids:
+            continue
+        redis_client.lrem(PROCESSING_QUEUE_KEY, 1, raw_job)
+        redis_client.lpush(QUEUE_KEY, raw_job)
+        logger.warning(
+            "Lease expired for song %s; requeued unfinished transcoding job",
+            song_id,
+        )
+
+
+def recover_in_flight_jobs(redis_client, settings: Settings | None = None) -> None:
+    if settings is not None:
+        requeue_stale_jobs(redis_client, settings)
+        return
     while redis_client.execute_command(
         "RPOPLPUSH", PROCESSING_QUEUE_KEY, QUEUE_KEY
     ):
         logger.warning("Requeued an unfinished transcoding job")
+
+
+def sweep_stale_jobs(redis_client, settings: Settings) -> None:
+    while True:
+        try:
+            requeue_stale_jobs(redis_client, settings)
+        except Exception:
+            logger.exception("Could not sweep expired transcoding leases")
+        time.sleep(max(1, min(30, settings.lease_seconds)))
 
 
 def main() -> None:
@@ -341,7 +509,14 @@ def main() -> None:
     settings = load_settings()
     redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
     s3_client = boto3.client("s3", region_name=settings.aws_region)
-    recover_in_flight_jobs(redis_client)
+    recover_in_flight_jobs(redis_client, settings)
+    sweeper = threading.Thread(
+        target=sweep_stale_jobs,
+        args=(redis_client, settings),
+        name="job-lease-sweeper",
+        daemon=True,
+    )
+    sweeper.start()
     run_worker(redis_client, s3_client, settings)
 
 

@@ -2,8 +2,10 @@ package com.example.sandinify; //we eare in the JAVA folder, so we need to speci
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 @SpringBootApplication
+@EnableScheduling
 public class SandinifyApplication {
 
 	public static void main(String[] args) {

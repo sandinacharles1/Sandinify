@@ -1,10 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Header from './Header';
 import Sidebar from './Sidebar';
 import SongCard from './Songcard';
 import AdaptivePlayer from './AdaptivePlayer';
 import { styles } from './Styles';
-import { fetchSongs } from '../api/songApi';
+import {
+  fetchRecentlyPlayed,
+  fetchSongs,
+  removeRecentlyPlayed,
+  streamRecentlyPlayedEvents
+} from '../api/songApi';
+import {
+  addRecentlyPlayed,
+  removeRecentlyPlayedFromState
+} from '../api/recentlyPlayedState';
 import {
   addPlaylistCollaborator,
   addPlaylistTrack,
@@ -24,6 +33,13 @@ import {
 // This file only arranges the pieces: Header on top, Sidebar on the left, songs on the right.
 export default function HomePage({ username = 'username', onUpload }) {
   const [recentSongs, setRecentSongs] = useState([]);
+  const [recentlyPlayed, setRecentlyPlayed] = useState([]);
+  const [historyLoadState, setHistoryLoadState] = useState({
+    type: 'loading',
+    message: ''
+  });
+  const [historyActionMessage, setHistoryActionMessage] = useState('');
+  const [historyActionError, setHistoryActionError] = useState(false);
   const [songLoadState, setSongLoadState] = useState({ type: 'loading', message: '' });
   const [playlists, setPlaylists] = useState([]);
   const [playlistLoadState, setPlaylistLoadState] = useState({ type: 'loading', message: '' });
@@ -38,6 +54,37 @@ export default function HomePage({ username = 'username', onUpload }) {
   const [draggedTrackId, setDraggedTrackId] = useState(null);
   const [currentSong, setCurrentSong] = useState(null);
   const [playRequest, setPlayRequest] = useState(0);
+
+  const refreshRecentlyPlayed = useCallback(async () => {
+    const songs = await fetchRecentlyPlayed();
+    setRecentlyPlayed(songs);
+    setHistoryLoadState({ type: 'loaded', message: '' });
+    return songs;
+  }, []);
+
+  async function removeHistoryEntry(song) {
+    const previousHistory = recentlyPlayed;
+    setRecentlyPlayed((songs) => removeRecentlyPlayedFromState(songs, song.id));
+    setHistoryActionMessage('');
+    setHistoryActionError(false);
+    try {
+      const eventId = globalThis.crypto?.randomUUID?.();
+      await removeRecentlyPlayed(song.id, eventId);
+      setHistoryActionMessage(`"${song.title}" removed from recently played.`);
+    } catch (error) {
+      try {
+        await refreshRecentlyPlayed();
+      } catch {
+        setRecentlyPlayed(previousHistory);
+      }
+      setHistoryActionError(true);
+      setHistoryActionMessage(
+        error instanceof Error
+          ? error.message
+          : 'Could not remove this song from recently played.'
+      );
+    }
+  }
 
   async function refreshPlaylists() {
     const result = await fetchPlaylists();
@@ -157,6 +204,57 @@ export default function HomePage({ username = 'username', onUpload }) {
       window.clearTimeout(refreshTimer);
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    let streamController;
+    let reconnectTimer;
+    let retryDelay = 1000;
+
+    refreshRecentlyPlayed().catch((error) => {
+      if (!active) return;
+      setHistoryLoadState({
+        type: 'error',
+        message: error instanceof Error
+          ? error.message
+          : 'Could not load recently played.'
+      });
+    });
+
+    async function connectToHistoryEvents() {
+      while (active) {
+        streamController = new AbortController();
+        try {
+          await streamRecentlyPlayedEvents(() => {
+            refreshRecentlyPlayed().catch((error) => {
+              if (!active) return;
+              setHistoryLoadState({
+                type: 'error',
+                message: error instanceof Error
+                  ? error.message
+                  : 'Could not refresh recently played.'
+              });
+            });
+          }, streamController.signal);
+        } catch {
+          if (!active) return;
+        }
+
+        if (!active) return;
+        await new Promise((resolve) => {
+          reconnectTimer = window.setTimeout(resolve, retryDelay);
+        });
+        retryDelay = Math.min(retryDelay * 2, 30000);
+      }
+    }
+
+    connectToHistoryEvents();
+    return () => {
+      active = false;
+      streamController?.abort();
+      window.clearTimeout(reconnectTimer);
+    };
+  }, [refreshRecentlyPlayed, username]);
 
   useEffect(() => {
     let isMounted = true;
@@ -481,7 +579,45 @@ export default function HomePage({ username = 'username', onUpload }) {
             )}
             {!selectedPlaylistId && !isCreatingPlaylist && (
               <>
-                <h2 style={styles.sectionBand}>Recently listened</h2>
+                <h2 style={styles.sectionBand}>Recently Played</h2>
+                {historyLoadState.type === 'loading' && (
+                  <p role="status">Loading listening history…</p>
+                )}
+                {historyLoadState.type === 'error' && (
+                  <p role="alert">{historyLoadState.message}</p>
+                )}
+                {historyLoadState.type === 'loaded' && recentlyPlayed.length === 0 && (
+                  <p>No recently played songs yet. Listen for 30 seconds to add one.</p>
+                )}
+                <div style={styles.songList}>
+                  {recentlyPlayed.map((song) => (
+                    <SongCard
+                      key={song.id}
+                      song={song}
+                      isCurrent={currentSong?.id === song.id}
+                      onPlay={playSong}
+                      playlists={playlists}
+                      onAddToPlaylist={addSongToPlaylist}
+                      extraActions={(
+                        <button
+                          type="button"
+                          style={styles.smallActionButton}
+                          aria-label={`Remove ${song.title} from recently played`}
+                          onClick={() => removeHistoryEntry(song)}
+                        >
+                          Remove from history
+                        </button>
+                      )}
+                    />
+                  ))}
+                </div>
+                {historyActionMessage && (
+                  <p role={historyActionError ? 'alert' : 'status'}>
+                    {historyActionMessage}
+                  </p>
+                )}
+
+                <h2 style={styles.sectionBand}>Your Library</h2>
                 <div style={styles.songList}>
                   {songLoadState.type === 'loading' && <p>Loading uploaded songs…</p>}
                   {songLoadState.type === 'error' && <p role="alert">{songLoadState.message}</p>}
@@ -518,6 +654,21 @@ export default function HomePage({ username = 'username', onUpload }) {
           onSelectSong={(song) => {
             setCurrentSong(song);
             setPlayRequest(0);
+          }}
+          onListenThreshold={(song) => {
+            setRecentlyPlayed((songs) => addRecentlyPlayed(songs, song));
+            setHistoryActionMessage('');
+            setHistoryActionError(false);
+          }}
+          onListenFailure={() => {
+            refreshRecentlyPlayed().catch((error) => {
+              setHistoryActionError(true);
+              setHistoryActionMessage(
+                error instanceof Error
+                  ? `Could not reconcile listening history: ${error.message}`
+                  : 'Could not reconcile listening history.'
+              );
+            });
           }}
         />
       )}

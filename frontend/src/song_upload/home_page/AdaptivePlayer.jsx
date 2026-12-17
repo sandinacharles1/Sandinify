@@ -9,6 +9,8 @@ import {
   selectLevelIndex,
   updateEwma
 } from '../api/adaptivePlayback';
+import { createPlaybackListenTracker } from '../api/playbackListenTracker';
+import { recordRecentlyPlayed } from '../api/songApi';
 
 const LOW_WATERMARK_SECONDS = 8;
 const HIGH_WATERMARK_SECONDS = 24;
@@ -36,16 +38,30 @@ function formatTime(value) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export default function AdaptivePlayer({ song, songs, playRequest, onSelectSong }) {
+export default function AdaptivePlayer({
+  song,
+  songs,
+  playRequest,
+  onSelectSong,
+  onListenThreshold,
+  onListenFailure
+}) {
   const audioRef = useRef(null);
   const hlsRef = useRef(null);
   const throughputRef = useRef(null);
+  const listenTrackerRef = useRef(null);
+  const listenCallbacksRef = useRef({});
+  listenCallbacksRef.current = { onListenThreshold, onListenFailure };
+  if (listenTrackerRef.current === null) {
+    listenTrackerRef.current = createPlaybackListenTracker();
+  }
   const [playerState, setPlayerState] = useState('loading');
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bufferStatus, setBufferStatus] = useState('');
   const [playbackError, setPlaybackError] = useState('');
+  const [historyError, setHistoryError] = useState('');
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -55,7 +71,9 @@ export default function AdaptivePlayer({ song, songs, playRequest, onSelectSong 
     setCurrentTime(0);
     setDuration(0);
     setPlaybackError('');
+    setHistoryError('');
     setBufferStatus('Loading adaptive stream…');
+    listenTrackerRef.current.reset();
     throughputRef.current = getInitialThroughputEstimate(
       getNetworkHints(),
       getPlaybackStorage()
@@ -211,11 +229,45 @@ export default function AdaptivePlayer({ song, songs, playRequest, onSelectSong 
       <audio
         ref={audioRef}
         preload="none"
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
+        onPlay={(event) => {
+          setIsPlaying(true);
+          listenTrackerRef.current.start(event.currentTarget.currentTime);
+        }}
+        onPause={() => {
+          setIsPlaying(false);
+          listenTrackerRef.current.pause();
+        }}
         onTimeUpdate={(event) => {
-          setCurrentTime(event.currentTarget.currentTime);
+          const audio = event.currentTarget;
+          setCurrentTime(audio.currentTime);
+          const thresholdReached = listenTrackerRef.current.update(
+            audio.currentTime,
+            !audio.paused,
+            audio.seeking,
+            audio.playbackRate
+          );
+          if (thresholdReached) {
+            listenCallbacksRef.current.onListenThreshold?.(song);
+            const eventId = globalThis.crypto?.randomUUID?.();
+            if (!eventId) {
+              setHistoryError('Listening history could not be saved in this browser.');
+              listenCallbacksRef.current.onListenFailure?.(song);
+            } else {
+              recordRecentlyPlayed(song.id, eventId).catch((error) => {
+                setHistoryError(
+                  error instanceof Error
+                    ? `Listening history could not be saved: ${error.message}`
+                    : 'Listening history could not be saved.'
+                );
+                listenCallbacksRef.current.onListenFailure?.(song);
+              });
+            }
+          }
           updateBufferLevel();
+        }}
+        onSeeking={() => listenTrackerRef.current.seeking()}
+        onSeeked={(event) => {
+          listenTrackerRef.current.seeked(event.currentTarget.currentTime);
         }}
         onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
         onWaiting={updateBufferLevel}
@@ -295,8 +347,8 @@ export default function AdaptivePlayer({ song, songs, playRequest, onSelectSong 
             ▶|
           </button>
         </div>
-        <div style={styles.playerStatus} role={playbackError ? 'alert' : 'status'}>
-          {playbackError || bufferStatus}
+        <div style={styles.playerStatus} role={playbackError || historyError ? 'alert' : 'status'}>
+          {playbackError || historyError || bufferStatus}
         </div>
         <div style={styles.playerProgress}>
           <span>{formatTime(currentTime)}</span>
