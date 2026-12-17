@@ -12,7 +12,7 @@ public class PlaylistTrack {
     @EmbeddedId
     private PlaylistTrackId id;
 
-    @Column(name = "order_key", nullable = false, length = 38)
+    @Column(name = "order_key", nullable = false, length = 255)
     private String orderKey;
 
     @Column(name = "added_by", nullable = false)
