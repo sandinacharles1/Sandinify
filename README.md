@@ -6,6 +6,8 @@ The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed
 
 This website is primarily for the use of independent artists who own the work they are publishing.
 
+**For emphasis on  system design decisions regarding the streaming service, recently played history, & concurrent playlist management, access my system design notebook ([here](https://github.com/sandinacharles1/system-design-notebook/blob/main/README.md))**
+
 ---
 
 ## Table of Contents
@@ -449,17 +451,15 @@ Grouping Jaeger traces by the `k8s.pod.name` resource attribute confirmed even I
 ---
 
 ## Song Upload System Design
+### Upload
+Clarification: Redis is the Task Queue
+<img width="1492" height="1047" alt="image" src="https://github.com/user-attachments/assets/4694d6e5-1f8a-4c5b-a0a1-01a88f5b9e24" />
 
-### Current Upload Design
-<img width="1156" height="1351" alt="Song Upload Architecture (1)" src="https://github.com/user-attachments/assets/6df5a25b-ef5c-4436-81f6-12ef5e0653e2" />
+### Processing
+<img width="692" height="2257" alt="image" src="https://github.com/user-attachments/assets/97683256-21c5-4a60-b7e5-450b337fe138" />
 
-### Extra Upload Design
-<img width="2399" height="651" alt="Song Upload Architecture (2)" src="https://github.com/user-attachments/assets/7f04f053-d6b5-44c0-9190-65e6bb6b8f13" />
-
-### Feature Extraction Design
-<img width="596" height="2619" alt="Song Upload Architecture" src="https://github.com/user-attachments/assets/184e37dc-a0f7-4845-8602-8fae1f76f118" />
-
-*(Note: Audio frequency feature extraction training scripts in `song_upload/audio_analysis/` are currently decoupled from the live upload runtime.)*
+### Recovery
+<img width="1978" height="789" alt="image" src="https://github.com/user-attachments/assets/effdefa3-4fb3-44ce-bc62-06a274c86b26" />
 
 ### Data Model & Storage Layout
 PostgreSQL serves as the single source of truth for track lifecycle state (`songs` table), while AWS S3 stores binary assets and Redis manages job queues.
@@ -493,16 +493,6 @@ processed/{id}/320k/...
 | `queue:song-analysis:dead` | Dead-letter queue (DLQ) isolating malformed payloads |
 
 ### Asynchronous Upload Flow
-```text
-Browser ──▶ Spring Boot API ──▶ (1) Insert DB Row (PENDING) ──▶ (2) Upload Raw File to S3
-                            ──▶ (3) LPUSH Job to Redis ──────▶ (4) Return 201 Accepted
-                                                                      │
-                                      Python Worker ◀── BRPOPLPUSH ───┘
-                                           │
-                                           ▼
-                                  FFmpeg Transcode ──▶ Upload HLS to S3 ──▶ Mark READY
-```
-
 1. **Request Validation (`SongUploadController`):** Validates multipart payload constraints (non-empty binary file, bounded string lengths), returning `400` on invalid input.
 2. **Two-Phase DB & S3 Persistence (`S3StorageService`):** Inserts the `songs` row first with a temporary UUID key to generate the authoritative numeric `id`, uploads to `raw/{id}/original.ext`, and updates `s3_key`. Compensating rollback deletes the DB record if the S3 upload fails, preventing orphaned metadata.
 3. **Non-Blocking Queue Handoff (`AnalysisQueue`):** Publishes the job JSON to `queue:song-analysis` and returns `201` immediately so heavy transcoding never blocks servlet threads. If Redis is unavailable, returns `503` while preserving the S3 object and `PENDING` row.
@@ -522,23 +512,16 @@ Executed as an independent Kubernetes Deployment (`backend/transcoding_worker/ma
 * **Key Post-Mortems:**
   * *Invalid Redis Command in Recovery:* Startup recovery initially issued `RPOPRPUSH` instead of `RPOPLPUSH`, causing a crash loop masked by unit test mocks. Resolved by fixing the command and asserting exact Redis command signatures in tests.
   * *S3 Bucket ACL Rejection:* Removed `ACL=public-read` from worker `put_object` calls after S3 `bucket-owner-enforced` policies rejected ACL headers.
-* **Known Limitations:**
-  * Row state transition from `PENDING` to `PROCESSING` is not guarded by `SELECT ... FOR UPDATE`; horizontal worker scaling requires atomic row claiming or distributed locks.
-  * `subprocess.run` lacks a hard FFmpeg execution timeout, and no background sweeper exists yet to re-queue stale `PENDING`/`PROCESSING` rows.
-
 ---
 
 ## Song Retrieval System Design
+### Song Streaming & Adaptive HLS Design
+<img width="935" height="1669" alt="image" src="https://github.com/user-attachments/assets/8ceeaec2-c581-46d5-ae36-a041beaaca16" />
+
 `Homepage.jsx` queries `GET /api/songs` (authenticated via JWT), returning catalog metadata ordered newest-first (`findAllByOrderByCreatedAtDesc()`).
-* **Control-Plane / Data-Plane Separation:** Separating lightweight JSON metadata retrieval (`GET /api/songs`) from heavy binary streaming (`GET /api/songs/{id}/hls/{*path}`) ensures instant catalog rendering while deferring audio bandwidth until playback starts. Internal storage keys (`s3_key`) and stack traces (`failure_reason`) are stripped from API responses.
+* **Songs retrieval  vs Song AUDIO Retrieval:** Separating lightweight JSON metadata retrieval (`GET /api/songs`) from heavy binary streaming (`GET /api/songs/{id}/hls/{*path}`) ensures instant catalog rendering while deferring audio bandwidth until playback starts. Internal storage keys (`s3_key`) and stack traces (`failure_reason`) are stripped from API responses.
 * **Post-Mortems & Limitations:** Resolved stale Kubernetes pod deployments during development via explicit `kind load docker-image` + rollout restarts, and persisted session state across browser reloads via `/api/me` validation. Current retrieval lacks cursor/offset pagination and uploader ownership filtering.
-
 ---
-
-## Song Fetching & Adaptive HLS Streaming Design
-
-<img width="900" height="1734" alt="Song Upload Architecture (3)" src="https://github.com/user-attachments/assets/ebf43e25-0187-4727-95b7-968f79fc78f2" />
-
 ### Authenticated HLS Byte Proxy (`GET /api/songs/{songId}/hls/{*assetPath}`)
 * **Zero-Exposure S3 Proxy:** Rather than exposing a public S3 bucket or managing presigned URL expiration across multi-chunk playlists, Spring Boot authenticates the JWT and streams bytes directly from private S3 via `StreamingResponseBody`—preventing heap buffering of audio segments.
 * **Path Traversal Hardening:** Enforces a strict allowlist regex (`master.m3u8` or `(96k|160k|320k)/(index.m3u8|chunk_<digits>.ts)`), rejecting malformed or traversal paths with `400 Bad Request`. Because HLS playlists use relative paths, `hls.js` resolves variant playlists and chunks seamlessly through the same authenticated route.
@@ -566,6 +549,21 @@ Executed as an independent Kubernetes Deployment (`backend/transcoding_worker/ma
 
 This feature adds private playlists, owner-managed collaborator invitations, ordered song membership, version-checked edits, idempotent retries, and live change notifications. It reuses the app's authenticated Spring MVC API, JPA repositories, PostgreSQL/Flyway setup, existing song catalog, and React homepage.
 
+### Opening a Playlist
+<img width="3088" height="505" alt="image" src="https://github.com/user-attachments/assets/0ce0ebb3-f8c9-442a-9cc6-8166c3a3b6e3" />
+
+### Playlist Database
+<img width="2183" height="715" alt="image" src="https://github.com/user-attachments/assets/994df827-3876-4b78-bd89-a6cb1c44cb0c" />
+
+### Concurrent Writes
+<img width="1815" height="860" alt="image" src="https://github.com/user-attachments/assets/06297cef-0b68-492e-bf23-2faaa0c2dd7f" />
+
+### Track Reordering (Fractional Indexing)
+<img width="1903" height="820" alt="image" src="https://github.com/user-attachments/assets/29bd5550-a9a9-49e0-a8c5-464e21506a63" />
+
+### Live Updates Retrieval
+<img width="1815" height="860" alt="image" src="https://github.com/user-attachments/assets/2dbba215-c2c9-4d45-b78b-958d3b30b2b1" />
+
 ### Scope and Product Decisions
 
 **Implemented in this slice**
@@ -577,12 +575,9 @@ This feature adds private playlists, owner-managed collaborator invitations, ord
 * Let invited collaborators edit tracks; reserve playlist deletion and invitation management for the owner.
 * Deliver edit notifications to active clients with Server-Sent Events (SSE).
 
-**Intentionally not implemented**
-
+**Not yet implemented**
 * Public playlists, a user-search endpoint, invitation acceptance flows, per-collaborator roles, playlist artwork/CDN delivery, playlist pagination, Kafka edit queues, and WebSockets.
 * Track playback transport changes. The playlist UI manages playlist membership and ordering; the existing HLS player remains responsible for playback.
-
-This boundary keeps the implementation focused on the stated CRUD, ordering, and collaboration needs. A playlist has to be populated to reorder it, so add/remove-track operations are included even though the original scope emphasized reorder and delete.
 
 ### Relational Data Model
 
@@ -608,7 +603,7 @@ Track writes use an authenticated request with an `expectedVersion` and an `Idem
 5. **Rebalance only when necessary.** A finite rank gap can eventually be exhausted by repeated inserts into the same interval. At that point, the service assigns temporary, unique staging keys, flushes them, and assigns evenly spaced ranks. This two-phase update avoids collisions with the table's unique `(playlist_id, order_key)` constraint.
 6. **Commit version and idempotency result.** The service touches and flushes the playlist row, allowing JPA to increment the version, then records the edit result in the same transaction. The controller publishes a change notification after the service transaction returns.
 
-The rank representation uses fixed-width, 38-character lowercase alphabetic keys (`a` through `z`). Keys are ordered lexicographically, and the service encodes base-26 values so it can find a midpoint between neighboring keys without rewriting the playlist. Flyway migration `V5__convert_playlist_ranks_to_letters.sql` converts existing decimal keys while preserving their order. The key space is finite, so an exhausted interval triggers a rare rebalance rather than allowing keys to grow without bound.
+The rank representation uses variable-width, (`a` through `z`). Keys are ordered lexicographically, and the service encodes base-26 values so it can find a midpoint between neighboring keys without rewriting the playlist. Flyway migration `V5__convert_playlist_ranks_to_letters.sql` converts existing decimal keys while preserving their order. The key space is finite, so an exhausted interval triggers a rare rebalance rather than allowing keys to grow without bound.
 
 ### Collaborative Updates with SSE
 
