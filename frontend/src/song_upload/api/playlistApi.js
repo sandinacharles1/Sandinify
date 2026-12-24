@@ -1,5 +1,61 @@
 import { API_BASE_URL, authenticatedFetch } from '../../user_management/authApi';
 
+const LOCAL_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function cacheUsername() {
+  return localStorage.getItem('username') || 'anonymous';
+}
+
+function cacheKey(kind) {
+  return `sandinify:playlist-cache:${cacheUsername()}:${kind}`;
+}
+
+function readLocalCache(kind) {
+  try {
+    const cached = JSON.parse(localStorage.getItem(cacheKey(kind)));
+    if (!cached || typeof cached.cachedAt !== 'number') return null;
+    if (Date.now() - cached.cachedAt > LOCAL_CACHE_TTL_MS) return null;
+    return cached.value;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalCache(kind, value) {
+  try {
+    localStorage.setItem(cacheKey(kind), JSON.stringify({
+      cachedAt: Date.now(),
+      value
+    }));
+  } catch {
+    // Storage can be unavailable (private mode/quota); server cache remains active.
+  }
+}
+
+function evictLocalCache(kind) {
+  try {
+    localStorage.removeItem(cacheKey(kind));
+  } catch {
+    // Ignore unavailable storage.
+  }
+}
+
+function readPlaylistLocalCache(playlistId) {
+  return readLocalCache(`playlist:${playlistId}`);
+}
+
+function writePlaylistLocalCache(playlistId, value) {
+  writeLocalCache(`playlist:${playlistId}`, value);
+}
+
+function evictPlaylistLocalCache(playlistId) {
+  try {
+    localStorage.removeItem(cacheKey(`playlist:${playlistId}`));
+  } catch {
+    // Ignore unavailable storage.
+  }
+}
+
 async function readResponse(response) {
   try {
     const body = await response.json();
@@ -35,7 +91,9 @@ async function editRequest(playlistId, path, method, body) {
   });
 
   try {
-    return await send(body);
+    const result = await send(body);
+    evictPlaylistLocalCache(playlistId);
+    return result;
   } catch (error) {
     if (error instanceof TypeError) {
       return send(body);
@@ -43,34 +101,57 @@ async function editRequest(playlistId, path, method, body) {
     if (error?.status === 409 && error.message.startsWith('Playlist changed;')) {
       const current = await fetchPlaylist(playlistId);
       key = crypto.randomUUID();
-      return send({ ...body, expectedVersion: current.version });
+      const result = await send({ ...body, expectedVersion: current.version });
+      evictPlaylistLocalCache(playlistId);
+      return result;
     }
     throw error;
   }
 }
 
 export async function fetchPlaylists() {
-  const response = await authenticatedFetch(`${API_BASE_URL}/api/playlists`);
-  const result = await readResponse(response);
-  if (!response.ok) {
-    throw new Error(result.message || `Could not load playlists (HTTP ${response.status}).`);
+  try {
+    const response = await authenticatedFetch(`${API_BASE_URL}/api/playlists`);
+    const result = await readResponse(response);
+    if (!response.ok) {
+      throw new Error(result.message || `Could not load playlists (HTTP ${response.status}).`);
+    }
+    if (!Array.isArray(result)) {
+      throw new Error('The server returned an invalid playlists response.');
+    }
+    writeLocalCache('list', result);
+    return result;
+  } catch (error) {
+    const cached = readLocalCache('list');
+    if (cached && Array.isArray(cached)) return cached;
+    throw error;
   }
-  if (!Array.isArray(result)) {
-    throw new Error('The server returned an invalid playlists response.');
+}
+
+export async function fetchPlaylist(playlistId) {
+  try {
+    const playlist = await request(`/${playlistId}`);
+    writePlaylistLocalCache(playlistId, playlist);
+    return playlist;
+  } catch (error) {
+    const cached = readPlaylistLocalCache(playlistId);
+    if (cached) return cached;
+    throw error;
   }
+}
+
+export async function createPlaylist(title) {
+  const created = await request('', { method: 'POST', body: JSON.stringify({ title }) });
+  writePlaylistLocalCache(created.id, created);
+  evictLocalCache('list');
+  return created;
+}
+
+export async function deletePlaylist(playlistId) {
+  const result = await request(`/${playlistId}`, { method: 'DELETE' });
+  evictPlaylistLocalCache(playlistId);
+  evictLocalCache('list');
   return result;
-}
-
-export function fetchPlaylist(playlistId) {
-  return request(`/${playlistId}`);
-}
-
-export function createPlaylist(title) {
-  return request('', { method: 'POST', body: JSON.stringify({ title }) });
-}
-
-export function deletePlaylist(playlistId) {
-  return request(`/${playlistId}`, { method: 'DELETE' });
 }
 
 export function addPlaylistTrack(playlistId, songId, expectedVersion) {
@@ -100,17 +181,21 @@ export function movePlaylistTrack(playlistId, songId, position, expectedVersion)
   );
 }
 
-export function addPlaylistCollaborator(playlistId, username) {
-  return request(`/${playlistId}/collaborators`, {
+export async function addPlaylistCollaborator(playlistId, username) {
+  const result = await request(`/${playlistId}/collaborators`, {
     method: 'POST',
     body: JSON.stringify({ username })
   });
+  evictPlaylistLocalCache(playlistId);
+  return result;
 }
 
-export function removePlaylistCollaborator(playlistId, username) {
-  return request(`/${playlistId}/collaborators/${encodeURIComponent(username)}`, {
+export async function removePlaylistCollaborator(playlistId, username) {
+  const result = await request(`/${playlistId}/collaborators/${encodeURIComponent(username)}`, {
     method: 'DELETE'
   });
+  evictPlaylistLocalCache(playlistId);
+  return result;
 }
 
 export async function streamPlaylistEvents(playlistId, onEvent, signal) {

@@ -3,6 +3,7 @@ package com.example.sandinify.playlists.service;
 import com.example.sandinify.auth.User;
 import com.example.sandinify.auth.UserRepository;
 import com.example.sandinify.playlists.events.PlaylistEventHub;
+import com.example.sandinify.playlists.events.PlaylistCache;
 import com.example.sandinify.playlists.model.Playlist;
 import com.example.sandinify.playlists.model.PlaylistCollaborator;
 import com.example.sandinify.playlists.model.PlaylistEditRequest;
@@ -52,6 +53,7 @@ public class PlaylistService {
     private final PlaylistEditRequestRepository editRequestRepository;
     private final UserRepository userRepository;
     private final SongRepository songRepository;
+    private final PlaylistCache playlistCache;
 
     public PlaylistService(
             PlaylistRepository playlistRepository,
@@ -59,13 +61,15 @@ public class PlaylistService {
             PlaylistCollaboratorRepository collaboratorRepository,
             PlaylistEditRequestRepository editRequestRepository,
             UserRepository userRepository,
-            SongRepository songRepository) {
+            SongRepository songRepository,
+            PlaylistCache playlistCache) {
         this.playlistRepository = playlistRepository;
         this.trackRepository = trackRepository;
         this.collaboratorRepository = collaboratorRepository;
         this.editRequestRepository = editRequestRepository;
         this.userRepository = userRepository;
         this.songRepository = songRepository;
+        this.playlistCache = playlistCache;
     }
 
     @Transactional(readOnly = true)
@@ -91,13 +95,21 @@ public class PlaylistService {
                     HttpStatus.BAD_REQUEST, "Playlist title is required and must be 120 characters or fewer.");
         }
         Playlist playlist = playlistRepository.saveAndFlush(new Playlist(title, user.getId()));
-        return details(playlist, user);
+        PlaylistDetails created = details(playlist, user);
+        playlistCache.put(created);
+        return created;
     }
 
     @Transactional(readOnly = true)
     public PlaylistDetails get(String username, Long playlistId) {
         User user = requireUser(username);
-        return details(requireVisible(playlistId, user.getId()), user);
+        requireVisible(playlistId, user.getId());
+        return playlistCache.get(playlistId)
+                .orElseGet(() -> {
+                    PlaylistDetails loaded = details(requireVisible(playlistId, user.getId()), user);
+                    playlistCache.put(loaded);
+                    return loaded;
+                });
     }
 
     @Transactional(readOnly = true)
@@ -115,6 +127,7 @@ public class PlaylistService {
         trackRepository.deleteAllByIdPlaylistId(playlistId);
         collaboratorRepository.deleteAllByIdPlaylistId(playlistId);
         playlistRepository.delete(playlist);
+        playlistCache.evict(playlistId);
     }
 
     @Transactional
@@ -134,6 +147,7 @@ public class PlaylistService {
         collaboratorRepository.save(new PlaylistCollaborator(playlistId, collaborator.getId()));
         playlist.touch();
         playlistRepository.saveAndFlush(playlist);
+        playlistCache.evict(playlistId);
         return playlist.getVersion();
     }
 
@@ -151,6 +165,7 @@ public class PlaylistService {
         collaboratorRepository.deleteByIdPlaylistIdAndIdUserId(playlistId, collaborator.getId());
         playlist.touch();
         playlistRepository.saveAndFlush(playlist);
+        playlistCache.evict(playlistId);
         return playlist.getVersion();
     }
 
@@ -297,6 +312,7 @@ public class PlaylistService {
             playlist.touch();
             playlistRepository.saveAndFlush(playlist);
         }
+        playlistCache.evict(playlist.getId());
         long resultVersion = playlist.getVersion();
         editRequestRepository.saveAndFlush(
                 new PlaylistEditRequest(userId, key, requestHash, resultVersion));
