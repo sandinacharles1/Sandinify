@@ -22,7 +22,7 @@ class RateLimitFilterTest {
         MockHttpServletRequest request =
                 new MockHttpServletRequest("OPTIONS", "/api/playlists");
         request.addHeader("Origin", "http://localhost:5173");
-        request.addHeader("Access-Control-Request-Method", "POST");
+        request.addHeader("Access-Control-Request-Method", "PUT");
         request.addHeader(
                 "Access-Control-Request-Headers",
                 "authorization,content-type,idempotency-key");
@@ -36,7 +36,7 @@ class RateLimitFilterTest {
                 "http://localhost:5173",
                 response.getHeader("Access-Control-Allow-Origin"));
         assertEquals(
-                "GET, POST, DELETE, OPTIONS",
+                "GET, POST, PUT, DELETE, OPTIONS",
                 response.getHeader("Access-Control-Allow-Methods"));
         assertEquals(
                 "Authorization, Content-Type, Idempotency-Key",

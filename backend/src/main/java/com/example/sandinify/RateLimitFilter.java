@@ -51,7 +51,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             try {
                 if ("OPTIONS".equals(request.getMethod())) {
                     response.setHeader("Access-Control-Allow-Origin", corsAllowedOrigin);
-                    response.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+                    response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
                     response.setHeader(
                             "Access-Control-Allow-Headers",
                             "Authorization, Content-Type, Idempotency-Key");
