@@ -1,8 +1,10 @@
 # Sandinify [![Sandinify Tests CI](https://github.com/sandinacharles1/Sandinify/actions/workflows/ci.yml/badge.svg)](https://github.com/sandinacharles1/Sandinify/actions/workflows/ci.yml)
 
-**Sandinify** is a distributed audio streaming and media processing backend built with **Java (Spring Boot)**, **Python**, **PostgreSQL**, **Redis**, **AWS S3**, and **Kubernetes**. It ingests raw audio files, transcodes them asynchronously into multi-bitrate HLS (HTTP Live Streaming) chunks via an FFmpeg worker pipeline, and serves authenticated streams with client-side throughput adaptation.
+**Sandinify** is a distributed audio streaming and media processing full-stack app for independent artists, built with **Java (Spring Boot)**, **Python**, **PostgreSQL**, **Redis**, **AWS S3**, and **Kubernetes**. It ingests raw audio files, transcodes them asynchronously into multi-bitrate HLS (HTTP Live Streaming) chunks via an FFmpeg worker pipeline, and serves authenticated streams with client-side throughput adaptation.
 
-The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed tracing, benchmarked with **k6** across multi-pod Kubernetes replicas, and protected by an atomic Redis/Lua token-bucket rate limiter. The frontend is deployed on Netlify and the API, PostgreSQL, and Redis run on Railway ([live demo](https://sandinify.netlify.app/)).
+The system is instrumented with **OpenTelemetry** and **Jaeger** for distributed tracing, benchmarked with **k6** across multi-pod Kubernetes replicas, and protected by an atomic Redis/Lua token-bucket rate limiter. The frontend is deployed on Netlify and the API, PostgreSQL, and Redis run on Railway ([live demo](https://sandinify.netlify.app/)). **A video demo is below:**
+
+https://github.com/user-attachments/assets/c6cb724d-ea82-4416-a7b3-58722d5ab059
 
 This website is primarily for the use of independent artists who own the work they are publishing.
 
@@ -10,8 +12,10 @@ This website is primarily for the use of independent artists who own the work th
 
 ---
 
-## Table of Contents
-- [Homepage Preview](#homepage-preview)
+# Table of Contents
+- [System Diagram](#system-diagram)
+  - [Full System](#full-system)
+  - [Notable System Design Choices](#notable-system-design-choices)
 - [Sandinify User Authentication Section](#sandinify-user-authentication-section)
 - [Core Capabilities](#core-capabilities)
 - [Tech Stack](#tech-stack)
@@ -22,9 +26,19 @@ This website is primarily for the use of independent artists who own the work th
   - [Distributed Rate Limiter (Token Bucket)](#distributed-rate-limiter-token-bucket)
   - [Split-State Authentication](#split-state-authentication)
   - [Playlist Ordering, Concurrency, and Collaboration](#playlist-ordering-concurrency-and-collaboration)
+  - [Recently Played (Outbox + Redis)](#recently-played-outbox--redis)
+  - [Playlist Read Cache](#playlist-read-cache)
 - [Testing & Continuous Integration](#testing--continuous-integration)
+  - [Integration & Unit Test Suites](#integration--unit-test-suites)
+  - [GitHub Actions Pipeline (`.github/workflows/ci.yml`)](#github-actions-pipeline-githubworkflowsciyml)
 - [Load Testing & Distributed Tracing](#load-testing--distributed-tracing)
+  - [Single-Instance Baseline Results](#single-instance-baseline-results)
 - [Getting Started](#getting-started)
+  - [Prerequisites](#prerequisites)
+  - [1. Start Backend Stack (Spring Boot, PostgreSQL, Redis)](#1-start-backend-stack-spring-boot-postgresql-redis)
+  - [2. Run Backend Tests](#2-run-backend-tests)
+  - [3. Run Frontend Client](#3-run-frontend-client)
+  - [4. Execute Load Tests](#4-execute-load-tests)
 - [Live Deployment](#live-deployment)
   - [How It Was Set Up](#how-it-was-set-up)
   - [Deployment Post-Mortem](#deployment-post-mortem)
@@ -36,29 +50,37 @@ This website is primarily for the use of independent artists who own the work th
   - [Distributed Tracing & Bottleneck Isolation (OpenTelemetry)](#distributed-tracing--bottleneck-isolation-opentelemetry)
   - [Production Readiness Post-Mortems](#production-readiness-post-mortems)
 - [Song Upload System Design](#song-upload-system-design)
-  - [Current Upload Design](#current-upload-design)
-  - [Extra Upload Design](#extra-upload-design)
-  - [Feature Extraction Design](#feature-extraction-design)
+  - [Upload](#upload)
+  - [Processing](#processing)
+  - [Recovery](#recovery)
   - [Data Model & Storage Layout](#data-model--storage-layout)
   - [Asynchronous Upload Flow](#asynchronous-upload-flow)
   - [Background Transcoding Worker (Python + FFmpeg)](#background-transcoding-worker-python--ffmpeg)
   - [Upload Verification, Post-Mortems & Known Limitations](#upload-verification-post-mortems--known-limitations)
 - [Song Retrieval System Design](#song-retrieval-system-design)
-- [Song Fetching & Adaptive HLS Streaming Design](#song-fetching--adaptive-hls-streaming-design)
+  - [Song Streaming & Adaptive HLS Design](#song-streaming--adaptive-hls-design)
+  - [Authenticated HLS Byte Proxy (`GET /api/songs/{songId}/hls/{*assetPath}`)](#authenticated-hls-byte-proxy-get-apisongssongidhlsassetpath)
+  - [Client-Side Throughput & Buffer Adaptation (`AdaptivePlayer.jsx`, `adaptivePlayback.js`)](#client-side-throughput--buffer-adaptation-adaptiveplayerjsx-adaptiveplaybackjs)
 - [Playlist Management: Design, Implementation & Post-Mortem](#playlist-management-design-implementation--post-mortem)
+  - [Opening a Playlist](#opening-a-playlist)
+  - [Playlist Database](#playlist-database)
+  - [Concurrent Writes](#concurrent-writes)
+  - [Track Reordering (Fractional Indexing)](#track-reordering-fractional-indexing)
+  - [Live Updates Retrieval](#live-updates-retrieval)
   - [Scope and Product Decisions](#scope-and-product-decisions)
   - [Relational Data Model](#relational-data-model)
   - [Edit and Reorder Request Lifecycle](#edit-and-reorder-request-lifecycle)
   - [Collaborative Updates with SSE](#collaborative-updates-with-sse)
   - [Implementation Post-Mortem and Debugging Timeline](#implementation-post-mortem-and-debugging-timeline)
-  - [Verification, Limitations, and Interview Summary](#verification-limitations-and-interview-summary)
+  - [Verification, Limitations, and Summary](#verification-limitations-and-summary)
 - [Roadmap](#roadmap)
 
----
+## System Diagram
+### Full System
+<img width="6556" height="6204" alt="Sandinify full system diagram" src="https://github.com/user-attachments/assets/46b6edac-ae46-4d99-809e-5c9f2da7d0b7" />
 
-## Homepage Preview
-<img width="1891" height="866" alt="image" src="https://github.com/user-attachments/assets/96866cff-d2c9-4095-abbf-ba328b7f4e45" />
-
+### Notable System Design Choices
+<img width="3765" height="5156" alt="Sandinify notable design choices" src="https://github.com/user-attachments/assets/aeceba7b-2a4b-44a3-b5c5-29e12bb9558e" />
 
 ## Sandinify User Authentication Section
 ![User Authentication Diagram](assets/User_Auth_Diagram.png)
@@ -71,9 +93,10 @@ A Spring Boot backend engineered with production scalability and observability p
 - **User Identity & Session Management:** Account registration, authentication, and protected `/api/me` identity resolution.
 - **Split-State Token Auth:** Short-lived HMAC-SHA256 JWT access tokens (15m TTL) paired with database-backed, SHA-hashed revocable refresh tokens.
 - **Distributed Rate Limiting:** Atomic token-bucket algorithm executed via Lua scripting in Redis, enforced at the servlet filter layer.
-- **Asynchronous Audio Transcoding:** Decoupled Python/FFmpeg worker pipeline consuming jobs via Redis `BRPOPLPUSH` with crash recovery and dead-letter routing.
+- **Asynchronous Audio Transcoding:** Decoupled Python/FFmpeg worker pipeline consuming jobs via Redis `BRPOPLPUSH` with job leases, a stale-job sweeper, bounded retries, and dead-letter routing.
 - **Authenticated Adaptive HLS Streaming:** Byte-streaming Java proxy serving multi-bitrate `.m3u8` playlists and `.ts` chunks from private AWS S3 storage to an EWMA-driven `hls.js` client.
 - **Collaborative Playlist Management:** Private, owner-created playlists with invited editors, version-checked track mutations, sparse ordering ranks, idempotent retries, and SSE change notifications.
+- **Recently Played History:** A transactional outbox records listens in PostgreSQL; reads are served from a Redis sorted set with PostgreSQL fallback.
 - **End-to-End Observability:** OpenTelemetry JVM instrumentation exporting distributed traces to Jaeger across Kubernetes replicas.
 - **Containerized & Deployed:** Single-command local stack via Docker Compose, multi-replica benchmarking on `kind` + NGINX Ingress, and a live split deployment on Netlify + Railway.
 
@@ -107,6 +130,10 @@ A Spring Boot backend engineered with production scalability and observability p
 | `POST` | `/api/songs/upload` | Ingest audio file, store in S3, enqueue transcoding job | `201` | `400` invalid payload, `503` queue unavailable |
 | `GET` | `/api/songs` | List catalog metadata ordered newest-first | `200` | `401` unauthorized |
 | `GET` | `/api/songs/{id}/hls/{*path}` | Stream authenticated HLS playlists and chunks from S3 | `200` | `400` invalid path, `404` missing object, `502` S3 error |
+| `GET` | `/api/users/{userId}/recently-played` | List up to 50 recently played songs (`userId` may be `me`) | `200` | `404` another user |
+| `POST` | `/api/users/{userId}/recently-played` | Record a listen with `eventId` and `songId` | `202` | `404` missing song, `409` song not ready or reused event ID |
+| `DELETE` | `/api/users/{userId}/recently-played/{trackId}` | Remove a song from history | `202` | `404` missing song |
+| `GET` | `/api/users/{userId}/recently-played/events` | Subscribe to history changes (SSE) | `200` | `404` another user |
 | `GET` | `/api/playlists` | List playlists owned by or shared with the caller | `200` | `401` unauthorized |
 | `POST` | `/api/playlists` | Create a private playlist with `{"title":"..."}` | `201` | `400` invalid title |
 | `GET` | `/api/playlists/{id}` | Read playlist metadata, ordered tracks, and collaborators | `200` | `404` not visible to caller |
@@ -140,6 +167,8 @@ JwtAuthFilter (Stateless HMAC-SHA256 verification on protected routes)
    │                                    ▼
    │                             Redis Queue (FIFO) ────▶ Python FFmpeg Worker ────▶ S3 (HLS Chunks)
    │
+   ├──▶ RecentlyPlayedController ──▶ PostgreSQL outbox ──▶ Processor ──▶ PostgreSQL + Redis sorted set
+   │
    └──▶ PlaylistController ────▶ PlaylistService + Repositories ────▶ PostgreSQL
                    │
                    └──▶ PlaylistEventHub ────▶ Redis Pub/Sub ────▶ SSE subscribers on every API instance
@@ -156,6 +185,8 @@ JwtAuthFilter (Stateless HMAC-SHA256 verification on protected routes)
 | `auth/api/AuthController.java` | REST controller handling signup, login, session refresh, and logout |
 | `songs/api/SongUploadController.java` | Handles multipart ingestion, metadata persistence, and authenticated HLS byte proxying |
 | `songs/Song.java` / `songs/SongRepository.java` | JPA entity and repository tracking track state (`PENDING` → `PROCESSING` → `READY`) |
+| `songs/RecentlyPlayed*.java` | Listen history: outbox, background processor, Redis cache, and SSE updates |
+| `playlists/events/PlaylistCache.java` | Redis cache of playlist details (30-minute TTL) |
 | `playlists/api/` | Authenticated playlist REST endpoints and playlist-specific exception mapping |
 | `playlists/service/` | Playlist access rules, optimistic concurrency, idempotency, and sparse rank generation |
 | `playlists/model/` | Normalized JPA entities and composite keys for playlist metadata, tracks, collaborators, and edit requests |
@@ -196,19 +227,28 @@ Balances horizontal scalability with immediate session revocation:
 ### Playlist Ordering, Concurrency, and Collaboration
 * **Why relational storage:** Playlist metadata, song membership, users, and collaborator grants have stable relationships and integrity requirements. PostgreSQL foreign keys and transactions prevent dangling membership rows and keep edits atomic.
 * **Why optimistic concurrency:** Track edits are expected to be short and conflicts relatively uncommon. The `playlists.version` column is mapped with JPA `@Version`; every successful structural edit touches the playlist row, so simultaneous writers cannot silently commit over one another. A stale client receives `409 Conflict` and reloads current state.
-* **Why sparse ranks:** A reorder normally changes only the moved track's rank. The rank is a fixed-width, 38-digit decimal string, so lexical database ordering matches numeric ordering. `PlaylistOrder` chooses the midpoint between neighboring values; only when there is no integer gap does the service rebalance ranks in the same transaction.
+* **Why sparse ranks:** A reorder normally changes only the moved track's rank. The rank is a variable-length string of letters (`a` to `z`), ordered lexicographically. `PlaylistOrder` chooses a key between its neighbors; only when no key fits does the service rebalance ranks in the same transaction.
 * **Why idempotency keys:** A client may lose the response after the database commits. Track mutations persist a `(user_id, idempotency_key)` record and a hash of the request, allowing the same request to return its original result instead of applying twice. Reusing the key for a different payload is rejected.
 * **Why explicit invitations:** Playlists are private by default. Owners invite existing accounts by username; owners alone can delete playlists or alter collaborator grants, while collaborators can read and edit tracks. Visibility checks are applied to list, detail, and event-stream access.
 * **Why SSE + Redis Pub/Sub:** Clients need server-to-client invalidation, not a second bidirectional command channel. Each application instance publishes a small change event through Redis Pub/Sub, and its local SSE subscribers refetch the playlist from PostgreSQL. The database remains canonical; Pub/Sub events are not the playlist state or an event log.
 
 ---
 
+### Recently Played (Outbox + Redis)
+* **Counting a listen:** The player records a song after 30 seconds of actual listening; seeking does not count.
+* **Write path:** The API stores an event in a PostgreSQL outbox and returns `202`. A background processor applies it to `recently_played`, keeps the latest 50 songs, rebuilds the user's Redis sorted set, and notifies clients over SSE.
+* **Read path:** Cache first (Redis), falling back to PostgreSQL and repopulating the cache.
+* **Trade-off:** History is eventually consistent, and client-supplied event IDs make retries safe.
+
+### Playlist Read Cache
+Playlist details are read from Redis first and loaded from PostgreSQL on a miss (30-minute TTL). Edits evict the entry, and access is checked before the cache is read.
+
 ## Testing & Continuous Integration
 
 ### Integration & Unit Test Suites
 `SandinifyApplicationTests` executes **12 full-stack `MockMvc` integration tests** covering registration, duplicate conflicts (`409`), payload validation (`400`), credential verification, enumeration resistance, tampered JWT rejection (`401`), token rotation, and post-logout revocation. Each test runs inside a `@Transactional` rollback boundary against an isolated test profile with a mocked rate limiter.
 
-Playlist coverage adds three `MockMvc` workflows for create/reorder/idempotent replay, stale-version and collaborator authorization, and rank-gap rebalance, plus two focused rank-generation tests. The full backend suite currently runs **25 tests**. The frontend suite has **5 `node:test` cases** for adaptive playback; playlist behavior is exercised through backend API tests and a production Vite build.
+Playlist coverage adds three `MockMvc` workflows for create/reorder/idempotent replay, stale-version and collaborator authorization, and rank-gap rebalance, plus two focused rank-generation tests. The backend has **29 test methods**, the transcoding worker **11**, and the frontend **13 `node:test` cases** (adaptive playback, listen tracking, recently played state, and auth). CI runs the backend suite.
 
 ### GitHub Actions Pipeline (`.github/workflows/ci.yml`)
 Every `push` and `pull_request` provisions a clean Ubuntu runner, configures Temurin Java 25 with Maven dependency caching, and runs `./mvnw test`.
@@ -349,8 +389,6 @@ Browser ──HTTPS──▶ Netlify CDN (React/Vite static build)
 | **Database exposed to the internet** | A public domain was generated on the Postgres service by mistake. | Removed the public endpoint so API-to-Postgres and API-to-Redis traffic stays on Railway's private network. |
 | **CORS failed again on a PR preview** | Netlify deploy previews get their own subdomain, which did not match the exact origin in `APP_CORS_ALLOWED_ORIGIN`. | Test on the production origin, or allow preview subdomains with `allowedOriginPatterns("https://*.netlify.app")` in the CORS config. Exact-origin matching is secure but needs a plan for preview environments. |
 
-**Interview summary:** *"When login failed with a CORS error after deploying to Netlify and Railway, I did not start rewriting security filters. I hit the backend URL directly and saw the platform's 502 page, which showed the JVM was crashing, not rejecting origins. The startup logs showed Flyway falling back to `localhost:5432` because the database URL was not injected, so I wired Railway's private reference variables into Spring Boot's standard datasource properties, aligned the container port, disabled unused telemetry, and removed the database's public endpoint."*
-
 ---
 
 ## Multi-Instance Kubernetes Deployment & Benchmarks
@@ -470,9 +508,10 @@ PostgreSQL serves as the single source of truth for track lifecycle state (`song
 | `title`, `artist_name` | Track display metadata |
 | `genre`, `mood`, `tags`, `description` | Catalog attributes |
 | `s3_key` | Source object key (`raw/{id}/original.mp3`) for worker ingestion and re-transcoding |
-| `manifest_url` | Entry HLS master playlist path (`/api/songs/{id}/hls/master.m3u8`), `NULL` until `READY` |
+| `manifest_url` | Set by the worker when `READY`; the API exposes it as the proxy path `/api/songs/{id}/hls/master.m3u8` |
 | `status` | Lifecycle state machine: `PENDING` → `PROCESSING` → `READY` or `FAILED` |
-| `failure_reason` | Truncated stack trace / stderr (first 500 chars) on worker failure |
+| `failure_reason` | First 500 characters of the worker error |
+| `processing_started_at`, `processing_token`, `processing_attempts` | Job lease, ownership token, and claim count |
 
 **S3 Key Hierarchy (Private Bucket):**
 ```text
@@ -490,13 +529,13 @@ processed/{id}/320k/...
 | :--- | :--- |
 | `queue:song-analysis` | Primary FIFO ingestion queue (`{"song_id": 2, "s3_key": "raw/2/original.mp3"}`) |
 | `queue:song-analysis:processing` | In-flight lease list for crash recovery |
-| `queue:song-analysis:dead` | Dead-letter queue (DLQ) isolating malformed payloads |
+| `queue:song-analysis:dead` | Dead-letter queue for malformed jobs and jobs that fail permanently or exhaust retries |
 
 ### Asynchronous Upload Flow
 1. **Request Validation (`SongUploadController`):** Validates multipart payload constraints (non-empty binary file, bounded string lengths), returning `400` on invalid input.
 2. **Two-Phase DB & S3 Persistence (`S3StorageService`):** Inserts the `songs` row first with a temporary UUID key to generate the authoritative numeric `id`, uploads to `raw/{id}/original.ext`, and updates `s3_key`. Compensating rollback deletes the DB record if the S3 upload fails, preventing orphaned metadata.
 3. **Non-Blocking Queue Handoff (`AnalysisQueue`):** Publishes the job JSON to `queue:song-analysis` and returns `201` immediately so heavy transcoding never blocks servlet threads. If Redis is unavailable, returns `503` while preserving the S3 object and `PENDING` row.
-4. **Schema Evolution:** Managed incrementally via Flyway migrations (`V2__add_manifest_url_to_songs.sql`, `V3__add_description.sql`).
+4. **Schema Evolution:** Managed incrementally via Flyway migrations (`V2__add_manifest_url_to_songs.sql`, `V3__add_song_description.sql`, `V8__add_song_job_leases.sql`).
 
 ### Background Transcoding Worker (Python + FFmpeg)
 Executed as an independent Kubernetes Deployment (`backend/transcoding_worker/main.py`) to isolate CPU-intensive FFmpeg processes from the JVM API:
@@ -504,14 +543,20 @@ Executed as an independent Kubernetes Deployment (`backend/transcoding_worker/ma
 * **Segmented HLS Encoding (`transcode`):** Invokes `ffmpeg` (`libmp3lame`, `44.1 kHz`, `-hls_time 4`, `-hls_playlist_type vod`, `independent_segments`) and generates `master.m3u8` with accurate `BANDWIDTH` and `CODECS` (`mp4a.40.34`) declarations.
 * **At-Least-Once Reliability & Crash Recovery:**
   * Consumes jobs atomically using `BRPOPLPUSH` from `queue:song-analysis` to `queue:song-analysis:processing`, removing the item via `LREM` only after S3 upload and DB state transition succeed.
-  * On startup, `recover_in_flight_jobs` flushes any orphaned jobs from `:processing` back to the main queue.
-  * Idempotency guard (`set_processing`) skips tracks already marked `READY`. Malformed JSON payloads are routed to `queue:song-analysis:dead`.
+  * A job is claimed with an atomic `UPDATE ... WHERE status = 'PENDING'`, which stores a processing token. Only the token holder can mark it `READY` or `FAILED`.
+  * A sweeper runs at startup and then every 30 seconds. Songs stuck in `PROCESSING` past the 15-minute lease are reset to `PENDING` and requeued.
+  * Transient errors are tried up to 3 times with exponential backoff; FFmpeg has a 300-second timeout.
+  * Duplicate jobs for songs that are not `PENDING` are skipped. Malformed, permanently failing, and retry-exhausted jobs go to `queue:song-analysis:dead`.
 
 ### Upload Verification, Post-Mortems & Known Limitations
-* **Test Coverage:** `SongRepositoryTest` verifies Flyway schema mapping against PostgreSQL; `SongUploadControllerTest` and `AnalysisQueueTest` validate compensating rollbacks and queue serialization; `test_main.py` (10 Python unit tests) validates tier selection, playlist generation, and Redis queue acknowledgments.
+* **Test Coverage:** `SongRepositoryTest` verifies the JPA entity mapping against H2; `SongUploadControllerTest` and `AnalysisQueueTest` validate compensating rollbacks and queue serialization; `test_main.py` (11 Python unit tests) validates tier selection, playlist generation, and Redis queue acknowledgments.
 * **Key Post-Mortems:**
   * *Invalid Redis Command in Recovery:* Startup recovery initially issued `RPOPRPUSH` instead of `RPOPLPUSH`, causing a crash loop masked by unit test mocks. Resolved by fixing the command and asserting exact Redis command signatures in tests.
   * *S3 Bucket ACL Rejection:* Removed `ACL=public-read` from worker `put_object` calls after S3 `bucket-owner-enforced` policies rejected ACL headers.
+* **Known Limitations:**
+  * The lease is not renewed while FFmpeg is running, so a very long job could be requeued early.
+  * A song whose queue message is lost while still `PENDING` is not picked up by the sweeper.
+
 ---
 
 ## Song Retrieval System Design
@@ -603,7 +648,7 @@ Track writes use an authenticated request with an `expectedVersion` and an `Idem
 5. **Rebalance only when necessary.** A finite rank gap can eventually be exhausted by repeated inserts into the same interval. At that point, the service assigns temporary, unique staging keys, flushes them, and assigns evenly spaced ranks. This two-phase update avoids collisions with the table's unique `(playlist_id, order_key)` constraint.
 6. **Commit version and idempotency result.** The service touches and flushes the playlist row, allowing JPA to increment the version, then records the edit result in the same transaction. The controller publishes a change notification after the service transaction returns.
 
-The rank representation uses variable-width, (`a` through `z`). Keys are ordered lexicographically, and the service encodes base-26 values so it can find a midpoint between neighboring keys without rewriting the playlist. Flyway migration `V5__convert_playlist_ranks_to_letters.sql` converts existing decimal keys while preserving their order. The key space is finite, so an exhausted interval triggers a rare rebalance rather than allowing keys to grow without bound.
+Ranks are variable-length strings of the letters `a` through `z`. Keys are ordered lexicographically, and the service treats them as base-26 values so it can find a midpoint between neighboring keys without rewriting the playlist. Flyway migration `V5__convert_playlist_ranks_to_letters.sql` converts existing decimal keys while preserving their order, and `V7__expand_playlist_order_keys.sql` allows keys up to 255 characters. The key space is finite, so an exhausted interval triggers a rare rebalance rather than allowing keys to grow without bound.
 
 ### Collaborative Updates with SSE
 
@@ -632,12 +677,12 @@ This section records the actual failures encountered while implementing and vali
 
 **A design issue caught before it became a leak:** an SSE connection can outlive a collaborator grant. The initial event-stream shape therefore could not assume that authorization at connection time was enough. The implementation tracks the subscriber identity, checks current visibility before event delivery and heartbeats, and completes streams that lose access. The database remains the authority for that check.
 
-### Verification, Limitations, and Interview Summary
+### Verification, Limitations, and Summary
 
 **Local verification**
 
-* `backend/mvnw.cmd test`: 25 backend tests passed, including three playlist MockMvc workflows (create/reorder/idempotent replay, stale-version and collaborator authorization, and rank rebalance) plus two rank-generation tests.
-* `npm.cmd test` from `frontend/`: all 5 existing adaptive-playback tests passed.
+* `backend/mvnw.cmd test`: the backend suite passed when playlists were added, including three playlist MockMvc workflows (create/reorder/idempotent replay, stale-version and collaborator authorization, and rank rebalance) plus two rank-generation tests.
+* `npm.cmd test` from `frontend/`: the adaptive-playback tests passed.
 * `npm.cmd run build` from `frontend/`: production Vite build passed.
 * Vite still reports the main chunk over 500 KB. This is a warning, not a build failure.
 
@@ -651,7 +696,5 @@ This section records the actual failures encountered while implementing and vali
 
 ## Roadmap
 - **Audio Frequency Feature Extraction:** Integrate DSP spectral analysis pipeline (`song_upload/audio_analysis/`) into the transcoding worker to generate audio embeddings.
-- **Semantic Book Matching:** Vector similarity search mapping track frequency/mood embeddings to thematic book recommendations.
 - **Trending & Analytics:** Real-time playback tracking and top-tracks aggregation.
 - **In-Browser DSP Editor:** Client-side Web Audio API track trimming and EQ manipulation.
-- **Spotify Web Playback SDK Integration:** Fallback streaming for external catalog tracks.
