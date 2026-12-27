@@ -16,18 +16,18 @@ This website is primarily for the use of independent artists who own the work th
 - [System Diagram](#system-diagram)
   - [Full System](#full-system)
   - [Notable System Design Choices](#notable-system-design-choices)
-- [Sandinify User Authentication Section](#sandinify-user-authentication-section)
-- [Core Capabilities](#core-capabilities)
-- [Tech Stack](#tech-stack)
-- [API Endpoints](#api-endpoints)
-- [System Architecture](#system-architecture)
-- [Project Structure](#project-structure)
 - [Design Decisions](#design-decisions)
   - [Distributed Rate Limiter (Token Bucket)](#distributed-rate-limiter-token-bucket)
   - [Split-State Authentication](#split-state-authentication)
   - [Playlist Ordering, Concurrency, and Collaboration](#playlist-ordering-concurrency-and-collaboration)
   - [Recently Played (Outbox + Redis)](#recently-played-outbox--redis)
   - [Playlist Read Cache](#playlist-read-cache)
+- [Core Capabilities](#core-capabilities)
+- [Tech Stack](#tech-stack)
+- [API Endpoints](#api-endpoints)
+- [System Architecture](#system-architecture)
+- [Project Structure](#project-structure)
+- [Sandinify User Authentication Section](#sandinify-user-authentication-section)
 - [Testing & Continuous Integration](#testing--continuous-integration)
   - [Integration & Unit Test Suites](#integration--unit-test-suites)
   - [GitHub Actions Pipeline (`.github/workflows/ci.yml`)](#github-actions-pipeline-githubworkflowsciyml)
@@ -82,10 +82,41 @@ This website is primarily for the use of independent artists who own the work th
 ### Notable System Design Choices
 <img width="3765" height="5156" alt="Sandinify notable design choices" src="https://github.com/user-attachments/assets/aeceba7b-2a4b-44a3-b5c5-29e12bb9558e" />
 
-## Sandinify User Authentication Section
-![User Authentication Diagram](assets/User_Auth_Diagram.png)
+## Design Decisions
 
-A Spring Boot backend engineered with production scalability and observability practices: a Redis/Lua distributed rate limiter, stateless JWT access tokens paired with revocable hashed refresh tokens, integration testing in CI, and k6 load testing with OpenTelemetry distributed tracing.
+### Distributed Rate Limiter (Token Bucket)
+Each client IP maps to a token bucket storing two values: remaining tokens and last refill timestamp. Refills are calculated lazily on request arrival, eliminating background timer overhead. Requests on an empty bucket fail fast with `429`.
+
+* **Why Token Bucket:** Accommodates legitimate traffic bursts up to bucket capacity while enforcing a strict long-term average rate, avoiding the boundary-spike flaws of fixed-window counters.
+* **Why Redis:** Centralizes rate-limit state in memory across horizontally scaled replicas, provides native TTL eviction for idle keys, and offloads high-frequency checks from PostgreSQL. **Trade-off:** Adds one network round-trip per request.
+* **Why Lua for Atomicity:** Reading, refilling, decrementing, and persisting bucket state requires multiple operations. Executing the logic inside a single Redis Lua script guarantees atomic execution, eliminates race conditions between concurrent requests, avoids multi-command round-trips, and relies on Redis's single authoritative clock. **Trade-off:** Lua scripts are harder to unit-test outside Redis and must remain strictly bounded in execution time to avoid blocking Redis's single-threaded event loop.
+* **Why Not JVM Locks:** `synchronized` or `ReentrantLock` only coordinate threads within a single JVM process; multi-replica deployments require external distributed state.
+* **Failure Mode (Fail-Open):** If Redis becomes unreachable, `RateLimitFilter` logs the failure and permits traffic through so a cache outage does not cause a total service blackout.
+
+### Split-State Authentication
+Balances horizontal scalability with immediate session revocation:
+* **Credential Security:** Passwords are hashed using **Argon2id**. `POST /api/login` returns uniform `401` responses for unknown usernames and incorrect passwords to prevent user enumeration.
+* **Stateless Access Tokens (JWT):** Signed with `HMAC-SHA256` and scoped to a **15-minute** expiration (`sub`, `iat`, `exp` claims). `JwtAuthFilter` validates signatures cryptographically in memory without database I/O:
+  ```text
+  Signature = HMAC-SHA256(Base64URL(Header) + "." + Base64URL(Payload), SecretKey)
+  ```
+* **State-Backed Refresh Tokens:** Stored as non-reversible hashes in PostgreSQL. When an access token expires, the client transparently exchanges its refresh token at `POST /api/refresh`. Calling `POST /api/logout` immediately invalidates the database record, preventing further token renewals.
+
+### Playlist Ordering, Concurrency, and Collaboration
+* **Why relational storage:** Playlist metadata, song membership, users, and collaborator grants have stable relationships and integrity requirements. PostgreSQL foreign keys and transactions prevent dangling membership rows and keep edits atomic.
+* **Why optimistic concurrency:** Track edits are expected to be short and conflicts relatively uncommon. The `playlists.version` column is mapped with JPA `@Version`; every successful structural edit touches the playlist row, so simultaneous writers cannot silently commit over one another. A stale client receives `409 Conflict` and reloads current state.
+* **Why sparse ranks:** A reorder normally changes only the moved track's rank. The rank is a variable-length string of letters (`a` to `z`), ordered lexicographically. `PlaylistOrder` chooses a key between its neighbors; only when no key fits does the service rebalance ranks in the same transaction.
+* **Why idempotency keys:** A client may lose the response after the database commits. Track mutations persist a `(user_id, idempotency_key)` record and a hash of the request, allowing the same request to return its original result instead of applying twice. Reusing the key for a different payload is rejected.
+* **Why explicit invitations:** Playlists are private by default. Owners invite existing accounts by username; owners alone can delete playlists or alter collaborator grants, while collaborators can read and edit tracks. Visibility checks are applied to list, detail, and event-stream access.
+* **Why SSE + Redis Pub/Sub:** Clients need server-to-client invalidation, not a second bidirectional command channel. Each application instance publishes a small change event through Redis Pub/Sub, and its local SSE subscribers refetch the playlist from PostgreSQL. The database remains canonical; Pub/Sub events are not the playlist state or an event log.
+### Recently Played (Outbox + Redis)
+* **Counting a listen:** The player records a song after 30 seconds of actual listening; seeking does not count.
+* **Write path:** The API stores an event in a PostgreSQL outbox and returns `202`. A background processor applies it to `recently_played`, keeps the latest 50 songs, rebuilds the user's Redis sorted set, and notifies clients over SSE.
+* **Read path:** Cache first (Redis), falling back to PostgreSQL and repopulating the cache.
+* **Trade-off:** History is eventually consistent, and client-supplied event IDs make retries safe.
+
+### Playlist Read Cache
+Playlist details are read from Redis first and loaded from PostgreSQL on a miss (30-minute TTL). Edits evict the entry, and access is checked before the cache is read.
 
 ---
 
@@ -203,45 +234,12 @@ JwtAuthFilter (Stateless HMAC-SHA256 verification on protected routes)
 | `loadtest.js` | Parameterized k6 load-testing suite |
 
 ---
+## Sandinify User Authentication Section
+![User Authentication Diagram](assets/User_Auth_Diagram.png)
 
-## Design Decisions
-
-### Distributed Rate Limiter (Token Bucket)
-Each client IP maps to a token bucket storing two values: remaining tokens and last refill timestamp. Refills are calculated lazily on request arrival, eliminating background timer overhead. Requests on an empty bucket fail fast with `429`.
-
-* **Why Token Bucket:** Accommodates legitimate traffic bursts up to bucket capacity while enforcing a strict long-term average rate, avoiding the boundary-spike flaws of fixed-window counters.
-* **Why Redis:** Centralizes rate-limit state in memory across horizontally scaled replicas, provides native TTL eviction for idle keys, and offloads high-frequency checks from PostgreSQL. **Trade-off:** Adds one network round-trip per request.
-* **Why Lua for Atomicity:** Reading, refilling, decrementing, and persisting bucket state requires multiple operations. Executing the logic inside a single Redis Lua script guarantees atomic execution, eliminates race conditions between concurrent requests, avoids multi-command round-trips, and relies on Redis's single authoritative clock. **Trade-off:** Lua scripts are harder to unit-test outside Redis and must remain strictly bounded in execution time to avoid blocking Redis's single-threaded event loop.
-* **Why Not JVM Locks:** `synchronized` or `ReentrantLock` only coordinate threads within a single JVM process; multi-replica deployments require external distributed state.
-* **Failure Mode (Fail-Open):** If Redis becomes unreachable, `RateLimitFilter` logs the failure and permits traffic through so a cache outage does not cause a total service blackout.
-
-### Split-State Authentication
-Balances horizontal scalability with immediate session revocation:
-* **Credential Security:** Passwords are hashed using **Argon2id**. `POST /api/login` returns uniform `401` responses for unknown usernames and incorrect passwords to prevent user enumeration.
-* **Stateless Access Tokens (JWT):** Signed with `HMAC-SHA256` and scoped to a **15-minute** expiration (`sub`, `iat`, `exp` claims). `JwtAuthFilter` validates signatures cryptographically in memory without database I/O:
-  ```text
-  Signature = HMAC-SHA256(Base64URL(Header) + "." + Base64URL(Payload), SecretKey)
-  ```
-* **State-Backed Refresh Tokens:** Stored as non-reversible hashes in PostgreSQL. When an access token expires, the client transparently exchanges its refresh token at `POST /api/refresh`. Calling `POST /api/logout` immediately invalidates the database record, preventing further token renewals.
-
-### Playlist Ordering, Concurrency, and Collaboration
-* **Why relational storage:** Playlist metadata, song membership, users, and collaborator grants have stable relationships and integrity requirements. PostgreSQL foreign keys and transactions prevent dangling membership rows and keep edits atomic.
-* **Why optimistic concurrency:** Track edits are expected to be short and conflicts relatively uncommon. The `playlists.version` column is mapped with JPA `@Version`; every successful structural edit touches the playlist row, so simultaneous writers cannot silently commit over one another. A stale client receives `409 Conflict` and reloads current state.
-* **Why sparse ranks:** A reorder normally changes only the moved track's rank. The rank is a variable-length string of letters (`a` to `z`), ordered lexicographically. `PlaylistOrder` chooses a key between its neighbors; only when no key fits does the service rebalance ranks in the same transaction.
-* **Why idempotency keys:** A client may lose the response after the database commits. Track mutations persist a `(user_id, idempotency_key)` record and a hash of the request, allowing the same request to return its original result instead of applying twice. Reusing the key for a different payload is rejected.
-* **Why explicit invitations:** Playlists are private by default. Owners invite existing accounts by username; owners alone can delete playlists or alter collaborator grants, while collaborators can read and edit tracks. Visibility checks are applied to list, detail, and event-stream access.
-* **Why SSE + Redis Pub/Sub:** Clients need server-to-client invalidation, not a second bidirectional command channel. Each application instance publishes a small change event through Redis Pub/Sub, and its local SSE subscribers refetch the playlist from PostgreSQL. The database remains canonical; Pub/Sub events are not the playlist state or an event log.
+A Spring Boot backend engineered with production scalability and observability practices: a Redis/Lua distributed rate limiter, stateless JWT access tokens paired with revocable hashed refresh tokens, integration testing in CI, and k6 load testing with OpenTelemetry distributed tracing.
 
 ---
-
-### Recently Played (Outbox + Redis)
-* **Counting a listen:** The player records a song after 30 seconds of actual listening; seeking does not count.
-* **Write path:** The API stores an event in a PostgreSQL outbox and returns `202`. A background processor applies it to `recently_played`, keeps the latest 50 songs, rebuilds the user's Redis sorted set, and notifies clients over SSE.
-* **Read path:** Cache first (Redis), falling back to PostgreSQL and repopulating the cache.
-* **Trade-off:** History is eventually consistent, and client-supplied event IDs make retries safe.
-
-### Playlist Read Cache
-Playlist details are read from Redis first and loaded from PostgreSQL on a miss (30-minute TTL). Edits evict the entry, and access is checked before the cache is read.
 
 ## Testing & Continuous Integration
 
